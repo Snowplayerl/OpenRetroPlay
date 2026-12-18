@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../data/game.dart';
 import '../data/library_db.dart';
 import '../data/systems.dart';
@@ -37,7 +38,61 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _load();
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    super.dispose();
+  }
+
+  /// Controle nas configurações: setas/D-pad andam entre os itens,
+  /// A liga/desliga o item focado (inclusive o modo console),
+  /// B/Esc/Options volta pra biblioteca.
+  bool _onHardwareKey(KeyEvent e) {
+    if (!mounted || e is KeyUpEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final k = e.logicalKey;
+    final scope = FocusScope.of(context);
+    if (k == LogicalKeyboardKey.arrowDown) {
+      scope.focusInDirection(TraversalDirection.down);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowUp) {
+      scope.focusInDirection(TraversalDirection.up);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft) {
+      scope.focusInDirection(TraversalDirection.left);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.arrowRight) {
+      scope.focusInDirection(TraversalDirection.right);
+      return true;
+    }
+    if (e is! KeyDownEvent) return false;
+    if (k == LogicalKeyboardKey.gameButtonA ||
+        k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.select) {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx != null) {
+        Actions.maybeInvoke(ctx, const ActivateIntent());
+      }
+      return true;
+    }
+    if (k == LogicalKeyboardKey.gameButtonB ||
+        k == LogicalKeyboardKey.escape ||
+        k == LogicalKeyboardKey.goBack ||
+        k == LogicalKeyboardKey.gameButtonStart ||
+        k == LogicalKeyboardKey.contextMenu ||
+        k == LogicalKeyboardKey.gameButtonMode) {
+      Navigator.pop(context);
+      return true;
+    }
+    return false;
   }
 
   Future<void> _load() async {
@@ -163,6 +218,7 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             const _Section('Aparência'),
             SwitchListTile(
+              autofocus: true,
               title: const Text('Tema escuro'),
               value: appSettings.dark,
               onChanged: (v) { appSettings.dark = v; appSettings.save(); },
@@ -216,7 +272,7 @@ class _SettingsPageState extends State<SettingsPage> {
             SwitchListTile(
               title: const Text('Modo console'),
               subtitle: const Text(
-                  'Tela cheia deitado, estilo console. Dá para sair pelo botão na tela, pelo B ou pelo Esc. Liga sozinho numa TV Box.'),
+                  'Tela cheia deitado, estilo console. Liga e desliga aqui nas configurações (botão Options do controle abre esta tela). Liga sozinho numa TV Box.'),
               value: appSettings.consoleMode,
               onChanged: (v) { appSettings.consoleMode = v; appSettings.save(); },
             ),

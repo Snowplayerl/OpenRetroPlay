@@ -38,7 +38,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   List<Game> _recents = [];
 
   /// TV Box liga o modo console sozinho na primeira abertura;
-  /// dá para sair pelo botão/B/Esc, sem religar sozinho.
+  /// desliga nas configurações, sem religar sozinho.
   bool _tvAutoDone = false;
 
   /// Jogo aberto no RetroArch e quando (tempo jogado estimado).
@@ -827,11 +827,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         title: const Text('OpenRetroPlay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.tv, size: 28),
-            tooltip: 'Entrar no modo console',
-            onPressed: () => _setConsoleMode(true),
-          ),
-          IconButton(
             icon: const Icon(Icons.sports_esports, size: 28),
             tooltip: 'Jogos homebrew grátis',
             onPressed: _openHomebrew,
@@ -1036,39 +1031,26 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       return true;
     }
-    // Esc: sai do modo console; fora dele, volta pros jogos.
-    if (k == LogicalKeyboardKey.escape) {
-      if (_consoleMode) {
-        _setConsoleMode(false);
-        return true;
-      }
-      if (_isWide && _consoleRow) {
-        _goGames();
-        return true;
-      }
-      return false;
-    }
-    // B: entra/sai do modo console (pedido do Idiney). Trocar de
-    // fileira continua nas setas/D-pad (subir/descer). No menu de
-    // opções o B continua fechando o menu: lá quem ouve é o
-    // próprio menu, e este handler nem roda (rota não é a atual).
-    if (k == LogicalKeyboardKey.gameButtonB) {
-      _setConsoleMode(!_consoleMode);
+    // Options/Menu do controle: abre as configurações, de onde
+    // liga/desliga o modo console. (Start e tecla Menu também,
+    // porque cada controle manda um código diferente.)
+    if (k == LogicalKeyboardKey.gameButtonStart ||
+        k == LogicalKeyboardKey.contextMenu ||
+        k == LogicalKeyboardKey.gameButtonMode) {
+      _openSettings();
       return true;
     }
-    // Voltar do Android: consoles -> jogos; jogos -> consoles;
-    // fora do layout largo, sai do modo console se estiver nele.
-    if (k == LogicalKeyboardKey.goBack) {
-      if (_isWide && _consoleRow && _games.isNotEmpty) {
+    // B / Esc / voltar: alterna entre consoles e jogos. O modo
+    // console liga/desliga só nas configurações (Options).
+    if (k == LogicalKeyboardKey.gameButtonB ||
+        k == LogicalKeyboardKey.escape ||
+        k == LogicalKeyboardKey.goBack) {
+      if (_isWide && _consoleRow) {
         _goGames();
         return true;
       }
       if (_isWide && !_consoleRow) {
         _goConsoles();
-        return true;
-      }
-      if (_consoleMode) {
-        _setConsoleMode(false);
         return true;
       }
       return false;
@@ -1133,27 +1115,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         ),
         child: Row(children: [
           _hint('A', _consoleRow ? 'Abrir' : 'Jogar'),
-          _hint('B', 'Modo console'),
+          _hint('B', _consoleRow ? 'Jogos' : 'Consoles'),
           _hint('X', 'Opções'),
           _hint('Y', 'Favoritar'),
           _hint('⌨', 'Buscar'),
           const Spacer(),
-          // Botão visível para entrar/sair do modo console (toque).
-          // Sem foco de controle: quem navega é o estado da tela.
-          Focus(
-            canRequestFocus: false,
-            child: _consoleMode
-                ? FilledButton.icon(
-                    onPressed: () => _setConsoleMode(false),
-                    icon: const Icon(Icons.fullscreen_exit, size: 18),
-                    label: const Text('Sair do modo console'),
-                  )
-                : OutlinedButton.icon(
-                    onPressed: () => _setConsoleMode(true),
-                    icon: const Icon(Icons.fullscreen, size: 18),
-                    label: const Text('Modo console'),
-                  ),
-          ),
+          _hint('Options', 'Configurações'),
         ]),
       );
 

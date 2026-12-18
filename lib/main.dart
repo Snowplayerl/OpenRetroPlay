@@ -44,7 +44,10 @@ class OpenRetroPlayApp extends StatelessWidget {
                 primary: accent,
                 secondary: const Color(0xFF35E0C2),
               ),
-              focusColor: Colors.transparent,
+              // Preenchimento suave no item focado pelo controle
+              // (configurações etc.). Na biblioteca, capas e
+              // bolinhas têm destaque próprio e anulam isto.
+              focusColor: accent.withValues(alpha: 0.22),
               hoverColor: Colors.transparent,
               highlightColor: Colors.transparent,
               splashColor: Colors.transparent,
