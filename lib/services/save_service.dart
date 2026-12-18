@@ -7,7 +7,8 @@ class SaveFile {
   final String path;
   final Game? game; // jogo com o mesmo nome, se houver
   final bool besideRom; // já está na mesma pasta da ROM
-  const SaveFile(this.path, this.game, this.besideRom);
+  final DateTime? modified; // data do último save
+  const SaveFile(this.path, this.game, this.besideRom, [this.modified]);
   String get name => p.basename(path);
 }
 
@@ -31,7 +32,11 @@ class SaveService {
         final game = byBase[base];
         final beside = game != null &&
             p.dirname(e.path) == p.dirname(game.path);
-        out.add(SaveFile(e.path, game, beside));
+        DateTime? modified;
+        try {
+          modified = await e.lastModified();
+        } catch (_) {}
+        out.add(SaveFile(e.path, game, beside, modified));
       }
     } catch (_) {}
     out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

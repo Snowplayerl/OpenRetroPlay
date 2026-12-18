@@ -19,6 +19,27 @@ class DeviceService {
     }
   }
 
+  /// Tem internet? (resolução de nome, sem baixar nada)
+  static Future<bool> isOnline() async {
+    try {
+      final r = await InternetAddress.lookup('one.one.one.one')
+          .timeout(const Duration(seconds: 4));
+      return r.isNotEmpty && r.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Espaço livre no armazenamento (bytes), null se não der.
+  static Future<int?> freeSpace() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<int>('freeSpace');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> startAmbient() async {
     if (!Platform.isAndroid) return;
     try {

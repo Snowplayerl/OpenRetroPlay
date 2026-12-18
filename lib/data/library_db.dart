@@ -122,6 +122,25 @@ class LibraryDb {
   Future<void> removeFromLibrary(int id) =>
       db.delete('games', where: 'id=?', whereArgs: [id]);
 
+  /// Recoloca um jogo removido da biblioteca (desfazer exclusão).
+  Future<void> restoreGame(Game g) => db.insert(
+        'games',
+        {
+          'id': g.id,
+          'title': g.title,
+          'path': g.path,
+          'system': g.system,
+          'favorite': g.favorite ? 1 : 0,
+          'last_played': g.lastPlayed,
+          'cover': g.cover,
+          'cover_manual': g.coverManual ? 1 : 0,
+          'play_seconds': g.playSeconds,
+          'file_size': g.fileSize,
+          'cover_name': g.coverName,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
   /// Grupos de possíveis duplicados: mesmo console, mesmo título
   /// limpo e mesmo tamanho de arquivo, em caminhos diferentes.
   Future<List<List<Game>>> duplicates() async {

@@ -8,6 +8,8 @@ import '../data/systems.dart';
 import '../services/app_settings.dart';
 import '../services/backup_service.dart';
 import '../services/save_service.dart';
+import '../services/device_service.dart';
+import '../services/diagnostics_service.dart';
 import '../services/update_service.dart';
 
 /// Configurações e ferramentas: tema, capas, sons, modo console,
@@ -34,6 +36,8 @@ class _SettingsPageState extends State<SettingsPage> {
   List<List<Game>> _dupes = [];
   List<SaveFile> _saves = [];
   bool _checkingUpdate = false;
+  (DateTime, String, String)? _lastError;
+  int? _freeSpace;
 
   @override
   void initState() {
@@ -99,11 +103,15 @@ class _SettingsPageState extends State<SettingsPage> {
     final games = await widget.db.all();
     final dupes = await widget.db.duplicates();
     final saves = await SaveService.find(widget.romFolder, games);
+    final lastError = await ErrorLog.last();
+    final freeSpace = await DeviceService.freeSpace();
     if (mounted) {
       setState(() {
         _games = games;
         _dupes = dupes;
         _saves = saves;
+        _lastError = lastError;
+        _freeSpace = freeSpace;
       });
     }
   }
@@ -164,8 +172,17 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
       if (go == true) {
+        // Backup automático antes de atualizar.
+        final backup =
+            await BackupService(widget.db).autoBackupBeforeUpdate();
+        if (mounted && backup != null) {
+          _msg('Backup automático salvo antes de atualizar.');
+        }
         final err = await UpdateService.downloadAndInstall(info);
-        if (err != null && mounted) _msg(err);
+        if (err != null) {
+          ErrorLog.record('Atualizar o app', err);
+          if (mounted) _msg(err);
+        }
       }
     } catch (e) {
       if (mounted) _msg('$e');
@@ -190,6 +207,12 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('${_games.length} jogos • $withCover com capa • $favs favoritos • '
           '$hours h jogadas (estimativa)'),
+      const SizedBox(height: 4),
+      Text(
+        'Biblioteca ocupa ${formatBytes(_games.fold(0, (a, g) => a + g.fileSize))}'
+        '${_freeSpace == null ? '' : ' • livre no aparelho: ${formatBytes(_freeSpace!)}'}',
+        style: const TextStyle(color: Colors.white70),
+      ),
       const SizedBox(height: 8),
       for (final e in entries)
         Padding(
@@ -278,6 +301,24 @@ class _SettingsPageState extends State<SettingsPage> {
                 onChanged: (v) { appSettings.coverScale = v; appSettings.save(); },
               ),
             ),
+            const _Section('Acessibilidade'),
+            ListTile(
+              title: const Text('Tamanho do texto'),
+              subtitle: Slider(
+                value: appSettings.textScale,
+                min: 0.85,
+                max: 1.4,
+                divisions: 11,
+                label: '${(appSettings.textScale * 100).round()}%',
+                onChanged: (v) { appSettings.textScale = v; appSettings.save(); },
+              ),
+            ),
+            SwitchListTile(
+              title: const Text('Contraste alto'),
+              subtitle: const Text('Fundo preto/branco puro e texto mais forte'),
+              value: appSettings.highContrast,
+              onChanged: (v) { appSettings.highContrast = v; appSettings.save(); },
+            ),
             const _Section('Som e modo console'),
             SwitchListTile(
               title: const Text('Sons de navegação'),
@@ -339,7 +380,21 @@ class _SettingsPageState extends State<SettingsPage> {
                     trailing: TextButton(
                       onPressed: () async {
                         await widget.db.removeFromLibrary(g.id);
-                        _msg('Removido da biblioteca (o arquivo continua na pasta).');
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: const Text(
+                                'Removido da biblioteca (o arquivo continua na pasta).'),
+                            duration: const Duration(seconds: 6),
+                            action: SnackBarAction(
+                              label: 'Desfazer',
+                              onPressed: () async {
+                                await widget.db.restoreGame(g);
+                                _load();
+                              },
+                            ),
+                          ),
+                        );
                         _load();
                       },
                       child: const Text('Remover da biblioteca'),
@@ -355,6 +410,45 @@ class _SettingsPageState extends State<SettingsPage> {
               Text('${_saves.length} saves encontrados, '
                   '${_saves.where((s) => s.game != null && !s.besideRom).length} '
                   'fora da pasta do jogo.'),
+              const SizedBox(height: 8),
+              Builder(builder: (_) {
+                final byGame = <String, DateTime?>{};
+                for (final s in _saves) {
+                  if (s.game == null) continue;
+                  final cur = byGame[s.game!.title];
+                  if (cur == null ||
+                      (s.modified != null && s.modified!.isAfter(cur))) {
+                    byGame[s.game!.title] = s.modified;
+                  }
+                }
+                final titles = byGame.keys.toList()..sort();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Jogos com save (${titles.length}):',
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                    for (final t in titles)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(children: [
+                          const Icon(Icons.save, size: 16),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(t)),
+                          Text(
+                            byGame[t] == null
+                                ? ''
+                                : '${byGame[t]!.day.toString().padLeft(2, '0')}/'
+                                    '${byGame[t]!.month.toString().padLeft(2, '0')}/'
+                                    '${byGame[t]!.year} '
+                                    '${byGame[t]!.hour.toString().padLeft(2, '0')}:'
+                                    '${byGame[t]!.minute.toString().padLeft(2, '0')}',
+                            style: const TextStyle(color: Colors.white60),
+                          ),
+                        ]),
+                      ),
+                  ],
+                );
+              }),
               const SizedBox(height: 8),
               FilledButton.icon(
                 onPressed: () async {
@@ -383,6 +477,30 @@ class _SettingsPageState extends State<SettingsPage> {
                       style: const TextStyle(fontSize: 11)),
                 ),
             ],
+            const _Section('Último erro'),
+            if (_lastError == null)
+              const Text('Nenhum erro registrado. 🎉')
+            else
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2A1414),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFF6B6B)),
+                ),
+                child: SelectableText(
+                  '${_lastError!.$1.day.toString().padLeft(2, '0')}/'
+                  '${_lastError!.$1.month.toString().padLeft(2, '0')}/'
+                  '${_lastError!.$1.year} '
+                  '${_lastError!.$1.hour.toString().padLeft(2, '0')}:'
+                  '${_lastError!.$1.minute.toString().padLeft(2, '0')}\n'
+                  'Onde: ${_lastError!.$2}\n'
+                  'Erro: ${_lastError!.$3}\n\n'
+                  'Mande print desta tela se precisar de ajuda.',
+                  style: const TextStyle(height: 1.4),
+                ),
+              ),
             const _Section('Atualização'),
             ListTile(
               leading: const Icon(Icons.system_update),

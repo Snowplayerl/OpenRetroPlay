@@ -16,6 +16,9 @@ class AppSettings extends ChangeNotifier {
   String sort = 'name'; // name | system | recent | playtime
   String layout = 'large'; // large | compact | list
   bool ambientMusic = true;
+  double textScale = 1.0; // 0.85 .. 1.4
+  bool highContrast = false;
+  Set<String> confirmedCores = {};
 
   static const accents = <(String, int)>[
     ('Rosa neon', 0xFFFF3D7F),
@@ -47,6 +50,9 @@ class AppSettings extends ChangeNotifier {
       sort = m['sort'] as String? ?? 'name';
       layout = m['layout'] as String? ?? 'large';
       ambientMusic = m['ambientMusic'] != false;
+      textScale = ((m['textScale'] as num?)?.toDouble() ?? 1.0).clamp(0.85, 1.4);
+      highContrast = m['highContrast'] == true;
+      confirmedCores = ((m['confirmedCores'] as List?) ?? []).cast<String>().toSet();
     } catch (_) {}
   }
 
@@ -64,9 +70,26 @@ class AppSettings extends ChangeNotifier {
         'sort': sort,
         'layout': layout,
         'ambientMusic': ambientMusic,
+        'textScale': textScale,
+        'highContrast': highContrast,
+        'confirmedCores': confirmedCores.toList(),
       }));
     } catch (_) {}
   }
+
+  Map<String, Object?> snapshot() => {
+        'dark': dark,
+        'accent': accent,
+        'coverScale': coverScale,
+        'sounds': sounds,
+        'consoleMode': consoleMode,
+        'sort': sort,
+        'layout': layout,
+        'ambientMusic': ambientMusic,
+        'textScale': textScale,
+        'highContrast': highContrast,
+        'confirmedCores': confirmedCores.toList(),
+      };
 
   /// Som curto de navegação (se ligado nas configurações).
   void click() {

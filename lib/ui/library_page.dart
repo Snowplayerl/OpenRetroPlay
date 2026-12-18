@@ -15,6 +15,7 @@ import '../services/retroarch_service.dart';
 import '../services/rom_folder.dart';
 import '../services/app_settings.dart';
 import '../services/device_service.dart';
+import '../services/diagnostics_service.dart';
 import 'cores_page.dart';
 import 'gamepad_keyboard.dart';
 import 'homebrew_page.dart';
@@ -36,6 +37,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   bool _fetching = false;
   RomFolder? _romFolder;
   bool? _retroarchInstalled;
+  bool _online = true;
+  bool _permissionDenied = false;
 
   /// Recentes para a fileira "Continuar jogando".
   List<Game> _recents = [];
@@ -116,6 +119,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         vsync: this, duration: const Duration(seconds: 5))
       ..repeat(reverse: true);
     _syncAmbient();
+    _checkOnline();
+    _checkPermission();
     _detectTv();
     _checkRetroArch();
     LibraryDb.open().then((d) async {
@@ -147,8 +152,21 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         _playingSince = null;
       }
       _checkRetroArch();
+      _checkOnline();
+      _checkPermission();
       _applyImmersive();
     }
+  }
+
+  Future<void> _checkOnline() async {
+    final on = await DeviceService.isOnline();
+    if (mounted) setState(() => _online = on);
+  }
+
+  Future<void> _checkPermission() async {
+    if (!Platform.isAndroid) return;
+    final status = await Permission.manageExternalStorage.status;
+    if (mounted) setState(() => _permissionDenied = !status.isGranted);
   }
 
   Future<void> _checkRetroArch() async {
@@ -405,6 +423,83 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     _checkRetroArch();
   }
 
+  Widget _offlineBanner() {
+    if (_online) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B2A3A),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF4EA8DE)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.cloud_off, color: Color(0xFF4EA8DE)),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            'Sem internet: jogar, favoritos e a biblioteca local '
+            'funcionam normal. Capas novas, homebrew, catálogo e '
+            'atualização precisam de internet.',
+            style: TextStyle(fontSize: 14),
+          ),
+        ),
+        TextButton(onPressed: _checkOnline, child: const Text('Tentar de novo')),
+      ]),
+    );
+  }
+
+  Widget _permissionBanner() {
+    if (!_permissionDenied) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3A2A12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF5A623)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Row(children: [
+          Icon(Icons.folder_off, color: Color(0xFFF5A623)),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Permissão de arquivos negada',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        const Text(
+          'Sem acesso aos arquivos, o app não lê a pasta de ROMs nem '
+          'salva downloads. Toque em "Tentar de novo" e permita o '
+          'acesso a todos os arquivos para o OpenRetroPlay.',
+          style: TextStyle(fontSize: 14),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          FilledButton.icon(
+            onPressed: () async {
+              await _createDefaultFolder();
+              _checkPermission();
+            },
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Tentar de novo'),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: () async {
+              await openAppSettings();
+              _checkPermission();
+            },
+            child: const Text('Abrir configurações'),
+          ),
+        ]),
+      ]),
+    );
+  }
+
   /// Aviso claro quando o RetroArch falta, com botão de instalar.
   Widget _retroarchBanner() {
     if (_retroarchInstalled != false) return const SizedBox.shrink();
@@ -598,6 +693,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       final n = await _db!.scanFolder(folder.path);
       if (!silent) _msg('$n arquivos de jogos reconhecidos em ${folder.path}.');
     } catch (e) {
+      ErrorLog.record('Ler pasta de ROMs', e);
       if (!silent) _msg('Erro ao ler a pasta: $e');
     }
     await _reload();
@@ -620,6 +716,69 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   }
 
   Future<void> _play(Game g) async {
+    // ROM corrompida/incompleta: avisa em vez de tela preta.
+    final problem = await validateRom(g);
+    if (problem != null) {
+      ErrorLog.record('Jogar ${g.title}', problem);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Arquivo do jogo com problema'),
+          content: Text(problem, style: const TextStyle(height: 1.4)),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Entendi')),
+          ],
+        ),
+      );
+      return;
+    }
+    // Núcleo do console: o Android não deixa o app detectar se o
+    // núcleo está instalado dentro do RetroArch (pasta privada).
+    // Então, na primeira vez de cada console, avisa o nome exato
+    // do núcleo pra baixar e guarda a confirmação.
+    final sys = systemById(g.system);
+    if (sys != null && !appSettings.confirmedCores.contains(sys.id)) {
+      if (!mounted) return;
+      final go = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Núcleo de ${sys.name}'),
+          content: Text(
+            'Para rodar jogos de ${sys.name}, o RetroArch precisa '
+            'do núcleo "${sys.core}" '
+            '(${sys.core}_libretro_android.so).\n\n'
+            'Se ainda não baixou: abra o RetroArch > Load Core '
+            '(Carregar núcleo) > Download a Core (Baixar um núcleo) '
+            '> procure por "${sys.core}".\n\n'
+            'O app não consegue detectar se o núcleo já está '
+            'instalado (o Android bloqueia), por isso este aviso '
+            'aparece uma vez por console.',
+            style: const TextStyle(height: 1.4),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Agora não')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, 'guide'),
+                child: const Text('Guia de núcleos')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'play'),
+                child: const Text('Já baixei, jogar')),
+          ],
+        ),
+      );
+      if (go == 'guide') {
+        _openCoresGuide();
+        return;
+      }
+      if (go != 'play') return;
+      appSettings.confirmedCores.add(sys.id);
+      appSettings.save();
+    }
     if (_retroarchInstalled == false) {
       final go = await showDialog<bool>(
         context: context,
@@ -1338,6 +1497,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
           child: _searchField(),
         ),
         _consoleChipsRow(),
+        _offlineBanner(),
+        _permissionBanner(),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
@@ -1493,6 +1654,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
             ),
           ),
         ]),
+        _offlineBanner(),
+        _permissionBanner(),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)

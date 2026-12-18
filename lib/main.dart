@@ -33,11 +33,21 @@ class OpenRetroPlayApp extends StatelessWidget {
           final dark = appSettings.dark;
           return MaterialApp(
             title: 'OpenRetroPlay',
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(appSettings.textScale),
+                highContrast: appSettings.highContrast,
+              ),
+              child: child ?? const SizedBox.shrink(),
+            ),
             debugShowCheckedModeBanner: false,
             theme: ThemeData(
               brightness: dark ? Brightness.dark : Brightness.light,
-              scaffoldBackgroundColor:
-                  dark ? const Color(0xFF0D0B16) : const Color(0xFFF4F2FA),
+              scaffoldBackgroundColor: appSettings.highContrast
+                  ? (dark ? Colors.black : Colors.white)
+                  : dark
+                      ? const Color(0xFF0D0B16)
+                      : const Color(0xFFF4F2FA),
               colorScheme: ColorScheme.fromSeed(
                 seedColor: accent,
                 brightness: dark ? Brightness.dark : Brightness.light,

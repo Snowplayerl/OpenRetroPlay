@@ -1,9 +1,12 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../data/homebrew_catalog.dart';
 import '../data/library_db.dart';
 import '../data/systems.dart';
 import '../services/external_catalog_service.dart';
+import '../services/device_service.dart';
+import '../services/diagnostics_service.dart';
 import '../services/homebrew_service.dart';
 
 /// Biblioteca homebrew online: só jogos gratuitos com permissão do
@@ -76,6 +79,37 @@ class _HomebrewPageState extends State<HomebrewPage> {
       .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
 
   Future<void> _download(HomebrewGame g) async {
+    // Aviso de espaço antes de baixar arquivo grande.
+    final free = await DeviceService.freeSpace();
+    if (!mounted) return;
+    if (free != null &&
+        g.sizeBytes > 0 &&
+        (free < g.sizeBytes * 2 || free < 200 * 1024 * 1024)) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Pouco espaço livre'),
+          content: Text(
+            '"${g.title}" tem ${formatBytes(g.sizeBytes)} e só há '
+            '${formatBytes(free)} livres no aparelho. Baixar mesmo assim?',
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Baixar mesmo assim')),
+          ],
+        ),
+      );
+      if (go != true) return;
+    }
+    if (!await DeviceService.isOnline()) {
+      _msg('Sem internet: o download precisa de conexão. '
+          'Sua biblioteca local continua funcionando.');
+      return;
+    }
     setState(() => _busy[g.id] = null);
     try {
       final ext = _external;
@@ -105,6 +139,7 @@ class _HomebrewPageState extends State<HomebrewPage> {
       }
       _msg('"${g.title}" baixado! Ele já está na biblioteca principal.');
     } catch (e) {
+      ErrorLog.record('Baixar ${g.title}', e);
       _msg('$e');
     } finally {
       if (mounted) setState(() => _busy.remove(g.id));
@@ -126,8 +161,30 @@ class _HomebrewPageState extends State<HomebrewPage> {
       ),
     );
     if (ok != true) return;
-    await HomebrewService.deleteDownload(widget.romFolder, g);
-    _msg('"${g.title}" apagado. Ele sai da biblioteca na próxima varredura.');
+    final moved = await HomebrewService.trashDownload(widget.romFolder, g);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('"${g.title}" apagado.'),
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(
+          label: 'Desfazer',
+          onPressed: () async {
+            await HomebrewService.restoreTrashed(moved);
+            _refresh();
+          },
+        ),
+      ),
+    );
+    // Sem desfazer em 6s, apaga de vez (arquivo + marca).
+    Future.delayed(const Duration(seconds: 7), () async {
+      for (final (_, trash) in moved) {
+        try {
+          await File(trash).delete();
+        } catch (_) {}
+      }
+      await HomebrewService.deleteDownload(widget.romFolder, g);
+    });
     _refresh();
   }
 

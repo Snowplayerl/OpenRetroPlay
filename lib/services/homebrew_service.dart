@@ -120,6 +120,30 @@ class HomebrewService {
     return installed;
   }
 
+  /// Move o download para uma lixeira temporária (desfazer).
+  static Future<List<(String, String)>> trashDownload(
+      String romFolder, HomebrewGame g) async {
+    final moved = <(String, String)>[];
+    final files = await downloadedFiles(romFolder, g);
+    for (final f in files) {
+      try {
+        final trash = File('${f.path}.orp-lixeira');
+        if (await trash.exists()) await trash.delete();
+        await f.rename(trash.path);
+        moved.add((f.path, trash.path));
+      } catch (_) {}
+    }
+    return moved;
+  }
+
+  static Future<void> restoreTrashed(List<(String, String)> moved) async {
+    for (final (original, trash) in moved) {
+      try {
+        await File(trash).rename(original);
+      } catch (_) {}
+    }
+  }
+
   /// Apaga os arquivos baixados deste jogo (só os que o app baixou).
   static Future<void> deleteDownload(String romFolder, HomebrewGame g) async {
     final files = await downloadedFiles(romFolder, g);

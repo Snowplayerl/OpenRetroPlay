@@ -140,6 +140,7 @@ import android.net.Uri
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.os.BatteryManager
+import android.os.StatFs
 import android.os.Build
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -309,6 +310,10 @@ class MainActivity : FlutterActivity() {{
                             val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                             val charging = bm.isCharging
                             result.success(mapOf("level" to level, "charging" to charging))
+                        }}
+                        "freeSpace" -> {{
+                            val stat = StatFs(android.os.Environment.getDataDirectory().path)
+                            result.success(stat.availableBytes)
                         }}
                         "startAmbient" -> {{
                             startAmbient()

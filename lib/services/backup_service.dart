@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:sqflite/sqflite.dart';
 import '../data/library_db.dart';
+import 'app_settings.dart';
 import 'cover_service.dart';
 
 /// Backup da biblioteca num arquivo JSON: favoritos, tempo jogado e
@@ -35,8 +37,28 @@ class BackupService {
       'app': 'OpenRetroPlay',
       'backupVersion': 1,
       'exportedAt': DateTime.now().toIso8601String(),
+      'settings': appSettings.snapshot(),
       'games': items,
     });
+  }
+
+  /// Backup automático antes de atualizar o app.
+  Future<String?> autoBackupBeforeUpdate() async {
+    try {
+      final base = await databaseFactory.getDatabasesPath();
+      final dir = Directory('$base/backups');
+      await dir.create(recursive: true);
+      final stamp = DateTime.now()
+          .toIso8601String()
+          .replaceAll(':', '-')
+          .split('.')
+          .first;
+      final file = File('${dir.path}/auto-antes-de-atualizar-$stamp.json');
+      await file.writeAsString(await exportJson());
+      return file.path;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Retorna quantos jogos foram restaurados.
