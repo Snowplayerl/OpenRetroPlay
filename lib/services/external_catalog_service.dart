@@ -23,7 +23,7 @@ import 'homebrew_service.dart';
 ///                                    // (opcional se o nome do arquivo,
 ///                                    // sem extensão, for igual ao "nome")
 ///       "autor": "Nome do autor",    // obrigatório
-///       "licenca": "MIT",            // obrigatório
+///       "licenca": "MIT",            // opcional
 ///       "licencaUrl": "https://...", // opcional, link da permissão
 ///       "paginaUrl": "https://...",  // opcional, página do autor
 ///       "descricao": "...",          // opcional
@@ -38,9 +38,9 @@ import 'homebrew_service.dart';
 ///   ]
 /// }
 ///
-/// Entrada sem nome/console/autor/licença (ou com console
+/// Entrada sem nome/console/autor (ou com console
 /// desconhecido) é ignorada e contada em [ExternalCatalog.skipped]:
-/// o catálogo só lista jogo com autor e licença declarados.
+/// o catálogo só lista jogo com autor declarado. A licença é opcional.
 class ExternalCatalog {
   final List<HomebrewGame> games;
   final String zipUrl;
@@ -193,11 +193,11 @@ class ExternalCatalogService {
       final system = field(e, ['console', 'sistema', 'system']).toLowerCase();
       final author = field(e, ['autor', 'author']);
       final license = field(e, ['licenca', 'licença', 'license']);
-      // Sem nome, console conhecido, autor ou licença, não entra.
+      // Sem nome, console conhecido ou autor, não entra.
+      // A licença é opcional.
       if (title.isEmpty ||
           systemById(system) == null ||
-          author.isEmpty ||
-          license.isEmpty) {
+          author.isEmpty) {
         skipped++;
         continue;
       }
