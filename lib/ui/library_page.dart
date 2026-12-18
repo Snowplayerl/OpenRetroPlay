@@ -9,7 +9,9 @@ import '../data/library_db.dart';
 import '../data/systems.dart';
 import '../services/cover_service.dart';
 import '../services/launcher.dart';
+import '../services/retroarch_service.dart';
 import '../services/rom_folder.dart';
+import 'cores_page.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -17,7 +19,7 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
+class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   LibraryDb? _db;
   CoverService? _covers;
   List<Game> _games = [];
@@ -26,6 +28,7 @@ class _LibraryPageState extends State<LibraryPage> {
   String _query = '';
   bool _fetching = false;
   RomFolder? _romFolder;
+  bool? _retroarchInstalled;
 
   /// Jogo selecionado no layout estilo console (tela larga).
   /// Toque seleciona; toque no já selecionado joga; toque longo abre opções.
@@ -51,6 +54,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     for (final n in _gameFocus.values) {
       n.dispose();
     }
@@ -64,6 +68,8 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkRetroArch();
     LibraryDb.open().then((d) async {
       _db = d;
       _covers = CoverService(d);
@@ -71,6 +77,106 @@ class _LibraryPageState extends State<LibraryPage> {
       await _initRomFolder();
       _fetchCovers();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Voltou das configurações/instalador: confere de novo.
+    if (state == AppLifecycleState.resumed) _checkRetroArch();
+  }
+
+  Future<void> _checkRetroArch() async {
+    final pkg = await RetroArchService.installedPackage();
+    if (mounted) setState(() => _retroarchInstalled = pkg != null);
+  }
+
+  void _openCoresGuide() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CoresPage(
+          retroarchInstalled: _retroarchInstalled,
+          onInstall: () {
+            Navigator.pop(context);
+            _installRetroArch();
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Instala o RetroArch direto pelo app: permissão de instalar,
+  /// download do APK oficial com progresso e instalador do Android.
+  Future<void> _installRetroArch() async {
+    if (_retroarchInstalled == true) {
+      _msg('O RetroArch já está instalado.');
+      return;
+    }
+    if (!await RetroArchService.canInstall()) {
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Permitir instalação'),
+          content: const Text(
+            'O OpenRetroPlay vai baixar o RetroArch do site oficial '
+            '(retroarch.com) e abrir o instalador do Android.\n\n'
+            'Para isso, o Android pede uma permissão: na próxima '
+            'tela, ative "Permitir desta fonte" para o OpenRetroPlay '
+            'e volte aqui. Depois toque em Instalar de novo.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Abrir configurações'),
+            ),
+          ],
+        ),
+      );
+      if (go == true) await RetroArchService.openInstallPermissionSettings();
+      return;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _RetroArchInstallDialog(),
+    );
+    _checkRetroArch();
+  }
+
+  /// Aviso claro quando o RetroArch falta, com botão de instalar.
+  Widget _retroarchBanner() {
+    if (_retroarchInstalled != false) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3A2A12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF5A623)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.warning_amber, color: Color(0xFFF5A623)),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            'O RetroArch não está instalado. Ele é quem roda os jogos.',
+            style: TextStyle(fontSize: 14),
+          ),
+        ),
+        TextButton(onPressed: _openCoresGuide, child: const Text('Guia')),
+        FilledButton.icon(
+          onPressed: _installRetroArch,
+          icon: const Icon(Icons.download, size: 18),
+          label: const Text('Instalar'),
+        ),
+      ]),
+    );
   }
 
   Future<void> _reload() async {
@@ -245,6 +351,30 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _play(Game g) async {
+    if (_retroarchInstalled == false) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Falta o RetroArch'),
+          content: const Text(
+            'Os jogos rodam no RetroArch, que ainda não está '
+            'instalado. Quer instalar agora pelo app?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Agora não'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Instalar'),
+            ),
+          ],
+        ),
+      );
+      if (go == true) _installRetroArch();
+      return;
+    }
     final err = await Launcher.launch(g);
     if (err != null) { _msg(err); return; }
     await _db!.markPlayed(g.id);
@@ -452,6 +582,11 @@ class _LibraryPageState extends State<LibraryPage> {
             },
           ),
           IconButton(
+            icon: const Icon(Icons.menu_book),
+            tooltip: 'Guia de núcleos',
+            onPressed: _openCoresGuide,
+          ),
+          IconButton(
             icon: const Icon(Icons.folder_open),
             tooltip: 'Trocar pasta de ROMs',
             onPressed: _pickFolder,
@@ -524,6 +659,7 @@ class _LibraryPageState extends State<LibraryPage> {
           ),
         ),
         _consoleRow(),
+        _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         Expanded(child: _games.isEmpty ? _empty() : _grid()),
       ]);
@@ -664,6 +800,7 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
           ),
         ]),
+        _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
         _actionBar(),
@@ -785,7 +922,10 @@ class _LibraryPageState extends State<LibraryPage> {
           const SizedBox(height: 8),
           OutlinedButton.icon(onPressed: _pickFolder, icon: const Icon(Icons.folder_open), label: const Text('Escolher outra pasta')),
           const SizedBox(height: 8),
-          OutlinedButton.icon(onPressed: Launcher.openRetroarchDownload, icon: const Icon(Icons.download), label: const Text('Baixar RetroArch')),
+          if (_retroarchInstalled == false)
+            FilledButton.icon(onPressed: _installRetroArch, icon: const Icon(Icons.download), label: const Text('Instalar o RetroArch')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(onPressed: _openCoresGuide, icon: const Icon(Icons.menu_book), label: const Text('Guia de núcleos')),
           ]),
         ),
       );
@@ -838,6 +978,113 @@ class _LibraryPageState extends State<LibraryPage> {
         borderRadius: BorderRadius.circular(14),
         child: _coverArt(g, s, showTitle: true),
       ),
+    );
+  }
+}
+
+/// Diálogo de download/instalação do RetroArch oficial, com
+/// progresso, cancelamento e erro claro (com fallback oficial).
+class _RetroArchInstallDialog extends StatefulWidget {
+  const _RetroArchInstallDialog();
+  @override
+  State<_RetroArchInstallDialog> createState() =>
+      _RetroArchInstallDialogState();
+}
+
+class _RetroArchInstallDialogState extends State<_RetroArchInstallDialog> {
+  double? _progress;
+  bool _cancelled = false;
+  String? _error;
+  bool _installerOpened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
+    setState(() {
+      _progress = null;
+      _error = null;
+      _cancelled = false;
+      _installerOpened = false;
+    });
+    try {
+      final apk = await RetroArchService.downloadApk(
+        onProgress: (v) {
+          if (mounted) setState(() => _progress = v);
+        },
+        isCancelled: () => _cancelled,
+      );
+      final err = await RetroArchService.installApk(apk);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _error = err);
+      } else {
+        setState(() => _installerOpened = true);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = _progress == null
+        ? null
+        : (_progress! * 100).clamp(0, 100).toStringAsFixed(0);
+    return AlertDialog(
+      title: const Text('Instalar o RetroArch'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (_error != null) ...[
+          const Icon(Icons.error_outline, color: Color(0xFFFF6B6B), size: 36),
+          const SizedBox(height: 10),
+          Text(_error!, textAlign: TextAlign.center),
+        ] else if (_installerOpened) ...[
+          const Icon(Icons.check_circle_outline,
+              color: Color(0xFF35E0C2), size: 36),
+          const SizedBox(height: 10),
+          const Text(
+            'Download pronto! O instalador do Android foi aberto: '
+            'toque em Instalar lá. Se o Play Protect perguntar, '
+            'escolha instalar mesmo assim (o arquivo veio do site '
+            'oficial do RetroArch).',
+            textAlign: TextAlign.center,
+          ),
+        ] else ...[
+          LinearProgressIndicator(value: _progress),
+          const SizedBox(height: 12),
+          Text(
+            pct == null
+                ? 'Baixando do site oficial do RetroArch…'
+                : 'Baixando do site oficial do RetroArch… $pct%',
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ]),
+      actions: [
+        if (_error != null) ...[
+          TextButton(
+            onPressed: () => RetroArchService.openOfficialPage(),
+            child: const Text('Página oficial'),
+          ),
+          TextButton(onPressed: _run, child: const Text('Tentar de novo')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fechar'),
+          ),
+        ] else if (_installerOpened)
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fechar'),
+          )
+        else
+          TextButton(
+            onPressed: () => setState(() => _cancelled = true),
+            child: const Text('Cancelar download'),
+          ),
+      ],
     );
   }
 }

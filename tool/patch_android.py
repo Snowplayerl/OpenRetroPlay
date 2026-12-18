@@ -114,3 +114,102 @@ for name in ("ic_launcher.xml",):
         f.write(adaptive)
 
 print("manifest + icone ok")
+
+
+# Canal nativo (MethodChannel "openretroplay/native"): detectar o
+# RetroArch, abrir o app, permissão de instalar e instalador Android.
+# Reescreve o MainActivity.kt gerado mantendo o package original
+# (applicationId não muda).
+import glob
+
+for kt in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
+    pkg = None
+    for line in open(kt, encoding="utf-8"):
+        if line.startswith("package "):
+            pkg = line.split()[1].strip()
+            break
+    if not pkg:
+        continue
+    code = f"""package {pkg}
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+class MainActivity : FlutterActivity() {{
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "openretroplay/native")
+            .setMethodCallHandler {{ call, result ->
+                try {{
+                    when (call.method) {{
+                        "isInstalled" -> {{
+                            val pkg = call.argument<String>("package")!!
+                            val ok = try {{
+                                packageManager.getPackageInfo(pkg, 0)
+                                true
+                            }} catch (e: Exception) {{
+                                false
+                            }}
+                            result.success(ok)
+                        }}
+                        "openApp" -> {{
+                            val pkg = call.argument<String>("package")!!
+                            val intent = packageManager.getLaunchIntentForPackage(pkg)
+                                ?: throw Exception("app nao encontrado")
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        }}
+                        "canRequestInstalls" -> {{
+                            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                packageManager.canRequestPackageInstalls()
+                            }} else {{
+                                true
+                            }}
+                            result.success(ok)
+                        }}
+                        "openInstallSettings" -> {{
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                )
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(intent)
+                            }}
+                            result.success(true)
+                        }}
+                        "installApk" -> {{
+                            val path = call.argument<String>("path")!!
+                            val uri = FileProvider.getUriForFile(
+                                this, "$packageName.fileprovider", File(path)
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW)
+                            intent.setDataAndType(
+                                uri, "application/vnd.android.package-archive"
+                            )
+                            intent.addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                            )
+                            startActivity(intent)
+                            result.success(true)
+                        }}
+                        else -> result.notImplemented()
+                    }}
+                }} catch (e: Exception) {{
+                    result.error("native_error", e.message, null)
+                }}
+            }}
+    }}
+}}
+"""
+    open(kt, "w", encoding="utf-8").write(code)
+    print("MainActivity ok:", kt)
