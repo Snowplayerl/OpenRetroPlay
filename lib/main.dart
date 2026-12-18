@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'services/app_settings.dart';
 import 'ui/library_page.dart';
 
 Future<void> main() async {
@@ -14,22 +15,36 @@ Future<void> main() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
   }
+  await appSettings.load();
   runApp(const OpenRetroPlayApp());
 }
 
 class OpenRetroPlayApp extends StatelessWidget {
   const OpenRetroPlayApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'OpenRetroPlay',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          brightness: Brightness.dark,
-          scaffoldBackgroundColor: const Color(0xFF0D0B16),
-          colorScheme: const ColorScheme.dark(primary: Color(0xFFFF3D7F), secondary: Color(0xFF35E0C2)),
-          focusColor: Colors.transparent,
-          hoverColor: Colors.transparent,
-        ),
-        home: const LibraryPage(),
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: appSettings,
+        builder: (_, __) {
+          final accent = Color(appSettings.accent);
+          final dark = appSettings.dark;
+          return MaterialApp(
+            title: 'OpenRetroPlay',
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: dark ? Brightness.dark : Brightness.light,
+              scaffoldBackgroundColor:
+                  dark ? const Color(0xFF0D0B16) : const Color(0xFFF4F2FA),
+              colorScheme: ColorScheme.fromSeed(
+                seedColor: accent,
+                brightness: dark ? Brightness.dark : Brightness.light,
+                primary: accent,
+                secondary: const Color(0xFF35E0C2),
+              ),
+              focusColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+            ),
+            home: const LibraryPage(),
+          );
+        },
       );
 }

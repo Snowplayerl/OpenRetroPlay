@@ -14,6 +14,18 @@ const coreDisplayNames = <String, String>{
   'pcsx_rearmed': 'Sony - PlayStation (PCSX ReARMed)',
   'ppsspp': 'Sony - PlayStation Portable (PPSSPP)',
   'fbneo': 'Arcade (FinalBurn Neo)',
+  'picodrive': 'Sega - 32X (PicoDrive)',
+  'mednafen_saturn': 'Sega - Saturn (Beetle Saturn)',
+  'flycast': 'Sega - Dreamcast (Flycast)',
+  'mednafen_pce_fast': 'NEC - PC Engine / TurboGrafx-16 (Beetle PCE Fast)',
+  'stella': 'Atari - 2600 (Stella)',
+  'prosystem': 'Atari - 7800 (ProSystem)',
+  'mednafen_lynx': 'Atari - Lynx (Beetle Lynx)',
+  'mednafen_wswan': 'Bandai - WonderSwan/Color (Beetle WonderSwan)',
+  'mednafen_ngp': 'SNK - Neo Geo Pocket / Color (Beetle NeoPop)',
+  'mednafen_vb': 'Nintendo - Virtual Boy (Beetle VB)',
+  'gearcoleco': 'Coleco - ColecoVision (GearColeco)',
+  'vecx': 'GCE - Vectrex (vecx)',
 };
 
 /// Guia simples: qual núcleo baixar para cada console e como.

@@ -1,0 +1,344 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import '../data/game.dart';
+import '../data/library_db.dart';
+import '../data/systems.dart';
+import '../services/app_settings.dart';
+import '../services/backup_service.dart';
+import '../services/save_service.dart';
+import '../services/update_service.dart';
+
+/// Configurações e ferramentas: tema, capas, sons, modo TV,
+/// backup, duplicados, saves, estatísticas e atualização.
+class SettingsPage extends StatefulWidget {
+  final LibraryDb db;
+  final String romFolder;
+  final VoidCallback onPickFolder;
+  final VoidCallback onOpenCoresGuide;
+  const SettingsPage({
+    super.key,
+    required this.db,
+    required this.romFolder,
+    required this.onPickFolder,
+    required this.onOpenCoresGuide,
+  });
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  List<Game> _games = [];
+  List<List<Game>> _dupes = [];
+  List<SaveFile> _saves = [];
+  bool _checkingUpdate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final games = await widget.db.all();
+    final dupes = await widget.db.duplicates();
+    final saves = await SaveService.find(widget.romFolder, games);
+    if (mounted) {
+      setState(() {
+        _games = games;
+        _dupes = dupes;
+        _saves = saves;
+      });
+    }
+  }
+
+  void _msg(String m) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
+
+  // ---------- Backup ----------
+  Future<void> _exportBackup() async {
+    try {
+      final json = await BackupService(widget.db).exportJson();
+      final path = await FilePicker.platform.saveFile(
+        dialogTitle: 'Salvar backup da biblioteca',
+        fileName: 'openretroplay-backup.json',
+        bytes: utf8.encode(json),
+      );
+      if (path != null) _msg('Backup salvo: $path');
+    } catch (e) {
+      _msg('Não consegui exportar: $e');
+    }
+  }
+
+  Future<void> _importBackup() async {
+    try {
+      final r = await FilePicker.platform.pickFiles(
+          type: FileType.custom, allowedExtensions: ['json'], withData: true);
+      final bytes = r?.files.single.bytes;
+      if (bytes == null) return;
+      final n = await BackupService(widget.db).importJson(utf8.decode(bytes));
+      _msg('Backup importado: $n jogos restaurados (favoritos, capas e tempo).');
+      _load();
+    } catch (e) {
+      _msg('Não consegui importar: $e');
+    }
+  }
+
+  // ---------- Atualização ----------
+  Future<void> _checkUpdate() async {
+    setState(() => _checkingUpdate = true);
+    try {
+      final info = await UpdateService.check();
+      if (!mounted) return;
+      if (info == null) {
+        _msg('Você já está na versão mais nova (v$appVersion), '
+            'ou ainda não há release publicada no GitHub.');
+        return;
+      }
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Nova versão: v${info.version}'),
+          content: Text('Você está na v$appVersion. Baixar e instalar '
+              'a v${info.version} direto do GitHub do projeto?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Depois')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Atualizar')),
+          ],
+        ),
+      );
+      if (go == true) {
+        final err = await UpdateService.downloadAndInstall(info);
+        if (err != null && mounted) _msg(err);
+      }
+    } catch (e) {
+      if (mounted) _msg('$e');
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  // ---------- Estatísticas ----------
+  Widget _stats() {
+    final bySystem = <String, int>{};
+    var withCover = 0, favs = 0, seconds = 0;
+    for (final g in _games) {
+      bySystem[g.system] = (bySystem[g.system] ?? 0) + 1;
+      if (g.hasCover) withCover++;
+      if (g.favorite) favs++;
+      seconds += g.playSeconds;
+    }
+    final hours = (seconds / 3600).toStringAsFixed(1).replaceAll('.', ',');
+    final entries = bySystem.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('${_games.length} jogos • $withCover com capa • $favs favoritos • '
+          '$hours h jogadas (estimativa)'),
+      const SizedBox(height: 8),
+      for (final e in entries)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [
+            CircleAvatar(
+              radius: 10,
+              backgroundColor: Color(systemById(e.key)?.color ?? 0xFF555555),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(systemById(e.key)?.name ?? e.key)),
+            Text('${e.value}'),
+          ]),
+        ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Configurações')),
+      body: ListenableBuilder(
+        listenable: appSettings,
+        builder: (_, __) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const _Section('Aparência'),
+            SwitchListTile(
+              title: const Text('Tema escuro'),
+              value: appSettings.dark,
+              onChanged: (v) { appSettings.dark = v; appSettings.save(); },
+            ),
+            const ListTile(title: Text('Cor de destaque')),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(spacing: 10, runSpacing: 10, children: [
+                for (final (name, color) in AppSettings.accents)
+                  Tooltip(
+                    message: name,
+                    child: InkWell(
+                      onTap: () { appSettings.accent = color; appSettings.save(); },
+                      customBorder: const CircleBorder(),
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Color(color),
+                          border: Border.all(
+                            color: appSettings.accent == color
+                                ? Colors.white
+                                : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ]),
+            ),
+            ListTile(
+              title: const Text('Tamanho das capas'),
+              subtitle: Slider(
+                value: appSettings.coverScale,
+                min: 0.7,
+                max: 1.4,
+                divisions: 7,
+                label: '${(appSettings.coverScale * 100).round()}%',
+                onChanged: (v) { appSettings.coverScale = v; appSettings.save(); },
+              ),
+            ),
+            const _Section('Som e TV'),
+            SwitchListTile(
+              title: const Text('Sons de navegação'),
+              subtitle: const Text('Clique suave ao navegar e confirmar'),
+              value: appSettings.sounds,
+              onChanged: (v) { appSettings.sounds = v; appSettings.save(); },
+            ),
+            SwitchListTile(
+              title: const Text('Modo TV'),
+              subtitle: const Text(
+                  'Tela cheia sem as barras do Android. Liga sozinho numa TV Box.'),
+              value: appSettings.tvMode,
+              onChanged: (v) { appSettings.tvMode = v; appSettings.save(); },
+            ),
+            const _Section('Biblioteca'),
+            ListTile(
+              leading: const Icon(Icons.folder_open),
+              title: const Text('Pasta de ROMs'),
+              subtitle: Text(widget.romFolder),
+              trailing: const Icon(Icons.swap_horiz),
+              onTap: widget.onPickFolder,
+            ),
+            ListTile(
+              leading: const Icon(Icons.menu_book),
+              title: const Text('Guia de núcleos do RetroArch'),
+              onTap: widget.onOpenCoresGuide,
+            ),
+            ListTile(
+              leading: const Icon(Icons.backup),
+              title: const Text('Exportar backup'),
+              subtitle: const Text('Favoritos, capas manuais e tempo jogado'),
+              onTap: _exportBackup,
+            ),
+            ListTile(
+              leading: const Icon(Icons.restore),
+              title: const Text('Importar backup'),
+              onTap: _importBackup,
+            ),
+            const _Section('Estatísticas'),
+            _stats(),
+            const _Section('Jogos duplicados'),
+            if (_dupes.isEmpty)
+              const Text('Nenhum duplicado encontrado (mesmo jogo, mesmo '
+                  'tamanho, em pastas diferentes).')
+            else
+              for (final group in _dupes) ...[
+                Text(group.first.title,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                for (final g in group)
+                  ListTile(
+                    dense: true,
+                    title: Text(g.path, style: const TextStyle(fontSize: 12)),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        await widget.db.removeFromLibrary(g.id);
+                        _msg('Removido da biblioteca (o arquivo continua na pasta).');
+                        _load();
+                      },
+                      child: const Text('Remover da biblioteca'),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            const _Section('Saves'),
+            if (_saves.isEmpty)
+              const Text('Nenhum arquivo de save (.srm, .sav…) encontrado '
+                  'na pasta de ROMs.')
+            else ...[
+              Text('${_saves.length} saves encontrados, '
+                  '${_saves.where((s) => s.game != null && !s.besideRom).length} '
+                  'fora da pasta do jogo.'),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () async {
+                  final n = await SaveService.organize(_saves);
+                  _msg(n == 0
+                      ? 'Nada para organizar: os saves já estão junto dos jogos.'
+                      : '$n saves copiados para junto das ROMs (originais mantidos).');
+                  _load();
+                },
+                icon: const Icon(Icons.folder_copy),
+                label: const Text('Organizar saves junto das ROMs'),
+              ),
+              const SizedBox(height: 8),
+              for (final s in _saves.take(30))
+                ListTile(
+                  dense: true,
+                  leading: Icon(s.besideRom ? Icons.check_circle : Icons.save,
+                      size: 18),
+                  title: Text(s.name, style: const TextStyle(fontSize: 13)),
+                  subtitle: Text(
+                      s.game == null
+                          ? 'sem jogo com esse nome'
+                          : s.besideRom
+                              ? 'junto da ROM'
+                              : 'jogo: ${s.game!.title} (outra pasta)',
+                      style: const TextStyle(fontSize: 11)),
+                ),
+            ],
+            const _Section('Atualização'),
+            ListTile(
+              leading: const Icon(Icons.system_update),
+              title: Text('Versão v$appVersion'),
+              subtitle: const Text('Conferir no GitHub do projeto'),
+              trailing: _checkingUpdate
+                  ? const SizedBox(
+                      width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  : null,
+              onTap: _checkingUpdate ? null : _checkUpdate,
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              'OpenRetroPlay é software livre (GPL-3.0). Não inclui ROMs, '
+              'BIOS nem núcleos: a emulação é do RetroArch, app separado.',
+              style: TextStyle(color: Colors.white54, height: 1.4),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Section extends StatelessWidget {
+  final String title;
+  const _Section(this.title);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 24, bottom: 8),
+        child: Text(title,
+            style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: Theme.of(context).colorScheme.primary)),
+      );
+}

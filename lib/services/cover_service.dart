@@ -18,6 +18,20 @@ const _repos = <String, String>{
   'sms': 'Sega_-_Master_System_-_Mark_III',
   'ps1': 'Sony_-_PlayStation',
   'psp': 'Sony_-_PlayStation_Portable',
+  'gg': 'Sega_-_Game_Gear',
+  'segacd': 'Sega_-_Mega-CD_-_Sega_CD',
+  'sega32x': 'Sega_-_32X',
+  'saturn': 'Sega_-_Saturn',
+  'dreamcast': 'Sega_-_Dreamcast',
+  'pce': 'NEC_-_PC_Engine_-_TurboGrafx_16',
+  'atari2600': 'Atari_-_2600',
+  'atari7800': 'Atari_-_7800',
+  'lynx': 'Atari_-_Lynx',
+  'ws': 'Bandai_-_WonderSwan',
+  'ngp': 'SNK_-_Neo_Geo_Pocket',
+  'vb': 'Nintendo_-_Virtual_Boy',
+  'coleco': 'Coleco_-_ColecoVision',
+  'vectrex': 'GCE_-_Vectrex',
 };
 
 /// Resumo da busca, para mostrar na tela.
@@ -147,6 +161,13 @@ class CoverService {
     final ext = p.extension(sourcePath).isEmpty ? '.png' : p.extension(sourcePath);
     final dest = File(p.join(dir.path, '${g.id}_${DateTime.now().millisecondsSinceEpoch}$ext'));
     await File(sourcePath).copy(dest.path);
-    await lib.setCover(g.id, dest.path);
+    await lib.setCover(g.id, dest.path, manual: true);
+  }
+
+  /// Usa a capa de outro jogo (ex.: capa do Emerald numa hack ROM).
+  /// Copia o arquivo, para um não depender do outro.
+  Future<void> useCoverFrom(Game target, Game source) async {
+    if (!source.hasCover) return;
+    await setManual(target, source.cover!);
   }
 }

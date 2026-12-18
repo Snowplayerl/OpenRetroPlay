@@ -132,8 +132,13 @@ for kt in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=
         continue
     code = f"""package {pkg}
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -202,6 +207,26 @@ class MainActivity : FlutterActivity() {{
                             startActivity(intent)
                             result.success(true)
                         }}
+                        "isTv" -> {{
+                            val uiMode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+                            result.success(
+                                uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+                            )
+                        }}
+                        "setImmersive" -> {{
+                            val enabled = call.argument<Boolean>("enabled") ?: false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                                val controller = window.insetsController
+                                if (enabled) {{
+                                    controller?.hide(WindowInsets.Type.systemBars())
+                                    controller?.systemBarsBehavior =
+                                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                }} else {{
+                                    controller?.show(WindowInsets.Type.systemBars())
+                                }}
+                            }}
+                            result.success(true)
+                        }}
                         else -> result.notImplemented()
                     }}
                 }} catch (e: Exception) {{
@@ -213,3 +238,15 @@ class MainActivity : FlutterActivity() {{
 """
     open(kt, "w", encoding="utf-8").write(code)
     print("MainActivity ok:", kt)
+
+
+# TV Box: não exigir tela de toque; declarar leanback opcional.
+s = open(MANIFEST, encoding="utf-8").read()
+features = """
+    <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+"""
+if "leanback" not in s:
+    s = s.replace("<application", features + "    <application", 1)
+    open(MANIFEST, "w", encoding="utf-8").write(s)
+print("tv features ok")

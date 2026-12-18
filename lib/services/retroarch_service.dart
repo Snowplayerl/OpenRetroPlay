@@ -173,6 +173,24 @@ class RetroArchService {
     }
   }
 
+  /// O aparelho é uma TV Box (Android TV)?
+  static Future<bool> isTv() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isTv') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Tela cheia sem as barras do Android (modo TV).
+  static Future<void> setImmersive(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setImmersive', {'enabled': enabled});
+    } catch (_) {}
+  }
+
   static Future<void> openOfficialPage() =>
       launchUrl(Uri.parse(retroarchDownloadUrl), mode: LaunchMode.externalApplication);
 }

@@ -11,7 +11,11 @@ import '../services/cover_service.dart';
 import '../services/launcher.dart';
 import '../services/retroarch_service.dart';
 import '../services/rom_folder.dart';
+import '../services/app_settings.dart';
 import 'cores_page.dart';
+import 'gamepad_keyboard.dart';
+import 'homebrew_page.dart';
+import 'settings_page.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -29,6 +33,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   bool _fetching = false;
   RomFolder? _romFolder;
   bool? _retroarchInstalled;
+
+  /// Recentes para a fileira "Continuar jogando".
+  List<Game> _recents = [];
+
+  /// Modo TV detectado no aparelho (TV Box).
+  bool _isTv = false;
+
+  /// Jogo aberto no RetroArch e quando (tempo jogado estimado).
+  Game? _playingGame;
+  DateTime? _playingSince;
 
   /// Jogo selecionado no layout estilo console (tela larga).
   /// Toque seleciona; toque no já selecionado joga; toque longo abre opções.
@@ -55,6 +69,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    appSettings.removeListener(_onSettingsChanged);
     for (final n in _gameFocus.values) {
       n.dispose();
     }
@@ -69,6 +84,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    appSettings.addListener(_onSettingsChanged);
+    _detectTv();
     _checkRetroArch();
     LibraryDb.open().then((d) async {
       _db = d;
@@ -81,13 +98,106 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Voltou das configurações/instalador: confere de novo.
-    if (state == AppLifecycleState.resumed) _checkRetroArch();
+    // Voltou das configurações/instalador/RetroArch: confere de novo.
+    if (state == AppLifecycleState.resumed) {
+      // Soma o tempo jogado (estimativa: abrir até voltar).
+      if (_playingGame != null && _playingSince != null && _db != null) {
+        final secs = DateTime.now().difference(_playingSince!).inSeconds;
+        if (secs >= 20 && secs <= 12 * 3600) {
+          _db!.addPlaySeconds(_playingGame!.id, secs);
+        }
+        _playingGame = null;
+        _playingSince = null;
+      }
+      _checkRetroArch();
+      _applyImmersive();
+    }
   }
 
   Future<void> _checkRetroArch() async {
     final pkg = await RetroArchService.installedPackage();
     if (mounted) setState(() => _retroarchInstalled = pkg != null);
+  }
+
+  Future<void> _detectTv() async {
+    final tv = await RetroArchService.isTv();
+    if (mounted) setState(() => _isTv = tv);
+    _applyImmersive();
+  }
+
+  void _onSettingsChanged() {
+    _applyImmersive();
+    if (mounted) setState(() {});
+    if (_db != null) _reload();
+  }
+
+  /// Modo TV: tela cheia sem barras do Android (TV Box ou opção).
+  void _applyImmersive() {
+    RetroArchService.setImmersive(_isTv || appSettings.tvMode);
+  }
+
+  void _openSettings() {
+    if (_db == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          db: _db!,
+          romFolder: _romFolder?.path ?? RomFolder.defaultPath,
+          onPickFolder: () { Navigator.pop(context); _pickFolder(); },
+          onOpenCoresGuide: () { Navigator.pop(context); _openCoresGuide(); },
+        ),
+      ),
+    ).then((_) => _reload());
+  }
+
+  void _openHomebrew() {
+    if (_db == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HomebrewPage(
+          db: _db!,
+          romFolder: _romFolder?.path ?? RomFolder.defaultPath,
+        ),
+      ),
+    ).then((_) { _reload(); _fetchCovers(); });
+  }
+
+  Future<void> _openGamepadSearch() async {
+    final text = await showGamepadKeyboard(context, _query);
+    if (text == null) return;
+    _query = text;
+    _reload();
+  }
+
+  void _openSortMenu() {
+    const options = <(String, String)>[
+      ('name', 'Nome (A–Z)'),
+      ('system', 'Console'),
+      ('recent', 'Jogados recentemente'),
+      ('playtime', 'Mais jogados'),
+    ];
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('Ordenar jogos')),
+          for (final (value, label) in options)
+            ListTile(
+              leading: Icon(appSettings.sort == value
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked),
+              title: Text(label),
+              onTap: () {
+                appSettings.sort = value;
+                appSettings.save();
+                Navigator.pop(ctx);
+              },
+            ),
+        ]),
+      ),
+    );
   }
 
   void _openCoresGuide() {
@@ -180,10 +290,23 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   Future<void> _reload() async {
-    final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec');
+    final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec', noCover: _mode == 'nocover');
+    switch (appSettings.sort) {
+      case 'system':
+        g.sort((a, b) {
+          final c = a.system.compareTo(b.system);
+          return c != 0 ? c : a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        });
+      case 'recent':
+        g.sort((a, b) => (b.lastPlayed ?? 0).compareTo(a.lastPlayed ?? 0));
+      case 'playtime':
+        g.sort((a, b) => b.playSeconds.compareTo(a.playSeconds));
+    }
+    final recents = await _db!.list(recent: true);
     if (!mounted) return;
     setState(() {
       _games = g;
+      _recents = recents.take(12).toList();
       // Mantém a seleção se o jogo continuar na lista; senão, seleciona o primeiro.
       if (g.isEmpty) {
         _selectedId = null;
@@ -375,9 +498,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       if (go == true) _installRetroArch();
       return;
     }
+    appSettings.confirm();
     final err = await Launcher.launch(g);
     if (err != null) { _msg(err); return; }
+    _playingGame = g;
+    _playingSince = DateTime.now();
     await _db!.markPlayed(g.id);
+    _reload();
   }
 
   Future<void> _pickCover(Game g) async {
@@ -386,6 +513,50 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     if (path == null) return;
     await _covers!.setManual(g, path);
     await _reload();
+  }
+
+  Future<void> _pickCoverFromGame(Game target) async {
+    final all = await _db!.all();
+    final withCover = all.where((g) => g.hasCover && g.id != target.id).toList();
+    if (!mounted) return;
+    if (withCover.isEmpty) {
+      _msg('Nenhum outro jogo com capa ainda.');
+      return;
+    }
+    final source = await showDialog<Game>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usar capa de qual jogo?'),
+        content: SizedBox(
+          width: 420,
+          height: 420,
+          child: GridView.builder(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 110, childAspectRatio: 0.72,
+                crossAxisSpacing: 10, mainAxisSpacing: 10),
+            itemCount: withCover.length,
+            itemBuilder: (_, i) {
+              final g = withCover[i];
+              final sys = systems.firstWhere((x) => x.id == g.system);
+              return InkWell(
+                onTap: () => Navigator.pop(ctx, g),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: _coverArt(g, sys, showTitle: true),
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+        ],
+      ),
+    );
+    if (source == null) return;
+    await _covers!.useCoverFrom(target, source);
+    _msg('Capa de "${source.title}" aplicada em "${target.title}".');
+    _reload();
   }
 
   void _options(Game g) {
@@ -420,6 +591,18 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             onTap: () { Navigator.pop(ctx); _pickCover(g); },
           ),
           ListTile(
+            leading: const Icon(Icons.photo_library),
+            title: const Text('Usar capa de outro jogo'),
+            subtitle: const Text('Ex.: capa do Emerald numa hack ROM'),
+            onTap: () { Navigator.pop(ctx); _pickCoverFromGame(g); },
+          ),
+          if (g.playSeconds > 0)
+            ListTile(
+              leading: const Icon(Icons.timer),
+              title: Text('Tempo jogado: ${g.playTimeLabel}'),
+              subtitle: const Text('Estimativa pelo tempo no RetroArch'),
+            ),
+          ListTile(
             leading: const Icon(Icons.refresh),
             title: const Text('Buscar capa de novo'),
             onTap: () async { Navigator.pop(ctx); await _db!.setCover(g.id, null); await _reload(); _fetchCovers(); },
@@ -435,11 +618,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         ('Todos', _mode == 'all' && _system == null, () { _mode = 'all'; _system = null; }),
         ('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
         ('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
+        ('Sem capa', _mode == 'nocover', () { _mode = 'nocover'; _system = null; }),
         for (final s in systems)
           (s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
       ];
 
   Future<void> _applyFilter(int i) async {
+    appSettings.click();
     _filters[i].$3();
     await _reload();
     // Comportamento previsível: trocou de console/filtro, foco vai
@@ -467,6 +652,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     'nes': 'NES', 'snes': 'SNES', 'gb': 'GB', 'gbc': 'GBC',
     'gba': 'GBA', 'nds': 'NDS', 'n64': 'N64', 'md': 'MD',
     'sms': 'SMS', 'ps1': 'PS1', 'psp': 'PSP', 'arcade': 'ARC',
+    'gg': 'GG', 'segacd': 'SCD', 'sega32x': '32X', 'saturn': 'SAT',
+    'dreamcast': 'DC', 'pce': 'PCE', 'atari2600': '2600',
+    'atari7800': '7800', 'lynx': 'LYNX', 'ws': 'WS', 'ngp': 'NGP',
+    'vb': 'VB', 'coleco': 'COL', 'vectrex': 'VEC',
   };
 
   /// Fileira de círculos coloridos por console (layout largo).
@@ -485,14 +674,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   Widget _consoleCircle(int i) {
     final (label, on, _) = _filters[i];
-    // Índices 0..2 são Todos/Favoritos/Recentes; depois, os consoles.
-    final sys = i >= 3 ? systems[i - 3] : null;
+    // Índices 0..3 são Todos/Favoritos/Recentes/Sem capa; depois, os consoles.
+    final sys = i >= 4 ? systems[i - 4] : null;
     final color = sys != null
         ? Color(sys.color)
-        : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9)][i];
+        : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9), const Color(0xFF636E72)][i];
     final text = sys != null
         ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
-        : ['TUDO', '★', '◷'][i];
+        : ['TUDO', '★', '◷', '▦'][i];
     final size = on ? 58.0 : 46.0;
     return Padding(
       padding: const EdgeInsets.only(right: 14),
@@ -570,7 +759,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
+      appBar: (_isTv || appSettings.tvMode) ? null : AppBar(
         title: const Text('OpenRetroPlay'),
         actions: [
           IconButton(
@@ -587,9 +776,24 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             onPressed: _openCoresGuide,
           ),
           IconButton(
+            icon: const Icon(Icons.sports_esports),
+            tooltip: 'Jogos homebrew grátis',
+            onPressed: _openHomebrew,
+          ),
+          IconButton(
+            icon: const Icon(Icons.sort),
+            tooltip: 'Ordenar',
+            onPressed: _openSortMenu,
+          ),
+          IconButton(
             icon: const Icon(Icons.folder_open),
             tooltip: 'Trocar pasta de ROMs',
             onPressed: _pickFolder,
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings),
+            tooltip: 'Configurações',
+            onPressed: _openSettings,
           ),
         ],
       ),
@@ -661,6 +865,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         _consoleRow(),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
+        if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
+          _continueRow(),
         Expanded(child: _games.isEmpty ? _empty() : _grid()),
       ]);
 
@@ -707,6 +913,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           _hint('B', 'Consoles'),
           _hint('X', 'Opções'),
           _hint('Y', 'Favoritar'),
+          _hint('⌨', 'Buscar'),
           const Spacer(),
           const Text('Setas: navegar',
               style: TextStyle(fontSize: 14, color: Colors.white54)),
@@ -790,18 +997,29 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         Row(children: [
           Expanded(child: _consoleCircles()),
           SizedBox(
-            width: 240,
+            width: 300,
             child: Padding(
               padding: const EdgeInsets.only(right: 16),
-              child: TextField(
-                decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search), isDense: true),
-                onChanged: (v) { _query = v.trim(); _reload(); },
-              ),
+              child: Row(children: [
+                Expanded(
+                  child: TextField(
+                    decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search), isDense: true),
+                    onChanged: (v) { _query = v.trim(); _reload(); },
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.keyboard),
+                  tooltip: 'Buscar com o controle',
+                  onPressed: _openGamepadSearch,
+                ),
+              ]),
             ),
           ),
         ]),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
+        if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
+          _continueRow(wide: true),
         Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
         _actionBar(),
         ]),
@@ -810,7 +1028,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   /// Capas grandes lado a lado; a selecionada fica maior e com borda.
   Widget _coverRow() => LayoutBuilder(builder: (context, c) {
         // Reserva espaço para o nome embaixo da capa.
-        final coverH = (c.maxHeight - 64).clamp(120.0, 420.0).toDouble();
+        final coverH = ((c.maxHeight - 64) * appSettings.coverScale)
+            .clamp(100.0, 460.0)
+            .toDouble();
         final coverW = coverH * 0.72;
         _coverExtent = coverW + 18;
         return ListView.builder(
@@ -836,7 +1056,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             // Foco = seleção: passar pelo jogo com o controle já destaca.
             onFocusChange: (has) {
               if (!has) return;
-              if (_selectedId != g.id) setState(() => _selectedId = g.id);
+              if (_selectedId != g.id) {
+                appSettings.click();
+                setState(() => _selectedId = g.id);
+              }
               if (_coverScroll.hasClients && _coverExtent > 0) {
                 final target = (index * _coverExtent - 48)
                     .clamp(0.0, _coverScroll.position.maxScrollExtent);
@@ -896,6 +1119,46 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     );
   }
 
+  /// Fileira "Continuar jogando" com os recentes.
+  Widget _continueRow({bool wide = false}) {
+    final h = wide ? 118.0 : 104.0;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+        child: Text('Continuar jogando',
+            style: TextStyle(
+                fontSize: wide ? 17 : 15, fontWeight: FontWeight.w800)),
+      ),
+      SizedBox(
+        height: h,
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          itemCount: _recents.length,
+          itemBuilder: (_, i) {
+            final g = _recents[i];
+            final sys = systems.firstWhere((x) => x.id == g.system);
+            return Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: SizedBox(
+                width: h * 0.72,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _play(g),
+                  onLongPress: () => _options(g),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: _coverArt(g, sys, showTitle: true),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ]);
+  }
+
   Widget _empty() => Center(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -932,8 +1195,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   Widget _grid() => GridView.builder(
         padding: const EdgeInsets.all(16),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 170, childAspectRatio: 0.72, crossAxisSpacing: 14, mainAxisSpacing: 14),
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 170 * appSettings.coverScale, childAspectRatio: 0.72, crossAxisSpacing: 14, mainAxisSpacing: 14),
         itemCount: _games.length,
         itemBuilder: (_, i) => _card(_games[i]),
       );

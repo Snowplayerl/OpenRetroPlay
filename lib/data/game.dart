@@ -7,16 +7,39 @@ class Game {
   /// null = ainda não tentou buscar; '' = tentou e não achou; senão, caminho da imagem.
   final String? cover;
 
-  const Game(this.id, this.title, this.path, this.system, this.favorite, this.lastPlayed, this.cover);
+  /// Capa escolhida manualmente (galeria ou capa de outro jogo).
+  final bool coverManual;
+
+  /// Segundos jogados estimados (tempo entre abrir o RetroArch e voltar).
+  final int playSeconds;
+
+  /// Tamanho do arquivo em bytes (0 = desconhecido). Usado p/ duplicados.
+  final int fileSize;
+
+  const Game(this.id, this.title, this.path, this.system, this.favorite,
+      this.lastPlayed, this.cover,
+      {this.coverManual = false, this.playSeconds = 0, this.fileSize = 0});
 
   factory Game.fromMap(Map<String, Object?> m) => Game(
-      m['id'] as int,
-      m['title'] as String,
-      m['path'] as String,
-      m['system'] as String,
-      (m['favorite'] as int) == 1,
-      m['last_played'] as int?,
-      m['cover'] as String?);
+        m['id'] as int,
+        m['title'] as String,
+        m['path'] as String,
+        m['system'] as String,
+        (m['favorite'] as int) == 1,
+        m['last_played'] as int?,
+        m['cover'] as String?,
+        coverManual: (m['cover_manual'] as int? ?? 0) == 1,
+        playSeconds: m['play_seconds'] as int? ?? 0,
+        fileSize: m['file_size'] as int? ?? 0,
+      );
 
   bool get hasCover => cover != null && cover!.isNotEmpty;
+
+  String get playTimeLabel {
+    if (playSeconds < 60) return 'menos de 1 min';
+    final h = playSeconds ~/ 3600;
+    final min = (playSeconds % 3600) ~/ 60;
+    if (h == 0) return '$min min';
+    return min == 0 ? '${h}h' : '${h}h ${min}min';
+  }
 }
