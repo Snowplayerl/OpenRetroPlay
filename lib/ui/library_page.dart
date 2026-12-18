@@ -255,6 +255,20 @@ class _LibraryPageState extends State<LibraryPage> {
       }
       return KeyEventResult.handled;
     }
+    // Botão X: opções do jogo selecionado. Botão Y: favoritar/desfavoritar.
+    if (k == LogicalKeyboardKey.gameButtonX ||
+        k == LogicalKeyboardKey.gameButtonY) {
+      for (final g in _games) {
+        if (g.id == _selectedId) {
+          if (k == LogicalKeyboardKey.gameButtonX) {
+            _options(g);
+          } else {
+            _db!.setFavorite(g.id, !g.favorite).then((_) => _reload());
+          }
+        }
+      }
+      return KeyEventResult.handled;
+    }
     // Botão B / Esc: volta o foco pra fileira de consoles.
     if (k == LogicalKeyboardKey.gameButtonB ||
         k == LogicalKeyboardKey.escape ||
@@ -279,7 +293,70 @@ class _LibraryPageState extends State<LibraryPage> {
         Expanded(child: _games.isEmpty ? _empty() : _grid()),
       ]);
 
-  Widget _wideLayout() => Column(children: [
+  /// Cor de fundo derivada do console do jogo selecionado.
+  Color get _bgColor {
+    for (final g in _games) {
+      if (g.id == _selectedId) {
+        final sys = systems.firstWhere((x) => x.id == g.system);
+        return Color(sys.color);
+      }
+    }
+    return const Color(0xFF241B4D);
+  }
+
+  Widget _hint(String button, String label) => Padding(
+        padding: const EdgeInsets.only(right: 22),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white54),
+              color: Colors.white12,
+            ),
+            child: Text(button,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+          ),
+          const SizedBox(width: 7),
+          Text(label, style: const TextStyle(fontSize: 14, color: Colors.white70)),
+        ]),
+      );
+
+  /// Barra de ações estilo console (só layout largo).
+  Widget _actionBar() => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+        decoration: const BoxDecoration(
+          color: Color(0x66000000),
+          border: Border(top: BorderSide(color: Colors.white12)),
+        ),
+        child: Row(children: [
+          _hint('A', 'Jogar'),
+          _hint('B', 'Consoles'),
+          _hint('X', 'Opções'),
+          _hint('Y', 'Favoritar'),
+          const Spacer(),
+          const Text('Setas: navegar',
+              style: TextStyle(fontSize: 14, color: Colors.white54)),
+        ]),
+      );
+
+  Widget _wideLayout() => AnimatedContainer(
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeOut,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color.alphaBlend(_bgColor.withValues(alpha: 0.45),
+                  const Color(0xFF0D0B16)),
+              const Color(0xFF0D0B16),
+            ],
+          ),
+        ),
+        child: Column(children: [
         Row(children: [
           Expanded(child: _consoleRow()),
           SizedBox(
@@ -295,7 +372,9 @@ class _LibraryPageState extends State<LibraryPage> {
         ]),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
-      ]);
+        _actionBar(),
+        ]),
+      );
 
   /// Capas grandes lado a lado; a selecionada fica maior e com borda.
   Widget _coverRow() => LayoutBuilder(builder: (context, c) {
@@ -336,6 +415,8 @@ class _LibraryPageState extends State<LibraryPage> {
               }
             },
             borderRadius: BorderRadius.circular(16),
+            focusColor: Colors.transparent,
+            hoverColor: Colors.transparent,
             onTap: () {
               if (selected) {
                 _play(g);
