@@ -52,6 +52,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final _gameFocus = <int, FocusNode>{};
   final _chipFocus = <FocusNode>[];
   final _coverScroll = ScrollController();
+  final _chipScroll = ScrollController();
+  int? _focusedChip;
   bool _isWide = false;
   bool _initialFocusDone = false;
   double _coverExtent = 0;
@@ -77,6 +79,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       n.dispose();
     }
     _coverScroll.dispose();
+    _chipScroll.dispose();
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     super.dispose();
   }
 
@@ -85,6 +89,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     appSettings.addListener(_onSettingsChanged);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _detectTv();
     _checkRetroArch();
     LibraryDb.open().then((d) async {
@@ -631,6 +636,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     // pro primeiro jogo da lista nova (na tela larga).
     if (_isWide && _games.isNotEmpty && mounted) {
       _focusForGame(_games.first.id).requestFocus();
+    } else if (_isWide && mounted) {
+      // Catálogo vazio: fica na fileira de consoles, sem perder o foco.
+      _focusForChip(i).requestFocus();
     }
   }
 
@@ -638,11 +646,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final (label, on, _) = _filters[i];
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(
+      child: Focus(
+        onFocusChange: (has) { if (has && _focusedChip != i) setState(() => _focusedChip = i); },
+        child: ChoiceChip(
         focusNode: _focusForChip(i),
+        side: BorderSide(color: _focusedChip == i ? const Color(0xFF35E0C2) : Colors.white24, width: _focusedChip == i ? 2.5 : 1),
+        labelStyle: TextStyle(fontSize: 15, fontWeight: _focusedChip == i || on ? FontWeight.w800 : FontWeight.w500),
         label: Text(label),
         selected: on,
         onSelected: (_) => _applyFilter(i),
+        ),
       ),
     );
   }
@@ -663,8 +676,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   /// sigla dentro; o selecionado fica maior e com anel. Foco do
   /// controle e toque funcionam como nos chips (mesmos nós de foco).
   Widget _consoleCircles() => SizedBox(
-        height: 92,
+        height: 108,
         child: ListView.builder(
+          controller: _chipScroll,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           itemCount: _filters.length,
@@ -682,12 +696,22 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final text = sys != null
         ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
         : ['TUDO', '★', '◷', '▦'][i];
-    final size = on ? 58.0 : 46.0;
+    final focused = _focusedChip == i;
+    final size = focused ? 66.0 : (on ? 60.0 : 50.0);
     return Padding(
       padding: const EdgeInsets.only(right: 14),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         InkWell(
           focusNode: _focusForChip(i),
+          // Foco = destaque: passou pela bolinha, já destaca, sem clicar.
+          onFocusChange: (has) {
+            if (!has) return;
+            if (_focusedChip != i) { appSettings.click(); setState(() => _focusedChip = i); }
+            if (_chipScroll.hasClients) {
+              final target = (i * 80.0 - 64).clamp(0.0, _chipScroll.position.maxScrollExtent);
+              _chipScroll.animateTo(target, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+            }
+          },
           customBorder: const CircleBorder(),
           focusColor: Colors.transparent,
           hoverColor: Colors.transparent,
@@ -708,17 +732,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 ],
               ),
               border: Border.all(
-                color: on ? const Color(0xFF35E0C2) : Colors.white24,
-                width: on ? 3 : 1,
+                color: focused ? Colors.white : (on ? const Color(0xFF35E0C2) : Colors.white24),
+                width: focused ? 4 : (on ? 3 : 1),
               ),
-              boxShadow: on
-                  ? [BoxShadow(color: color.withValues(alpha: 0.65), blurRadius: 14)]
+              boxShadow: focused || on
+                  ? [BoxShadow(color: color.withValues(alpha: 0.8), blurRadius: focused ? 20 : 14)]
                   : null,
             ),
             child: Text(
               text,
               style: TextStyle(
-                fontSize: text.length > 3 ? 11 : 13,
+                fontSize: text.length > 3 ? 12 : 14,
                 fontWeight: FontWeight.w800,
                 color: Colors.white,
                 shadows: const [Shadow(blurRadius: 3)],
@@ -735,9 +759,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 11,
-              fontWeight: on ? FontWeight.w700 : FontWeight.w400,
-              color: on ? Colors.white : Colors.white54,
+              fontSize: 12,
+              fontWeight: focused || on ? FontWeight.w800 : FontWeight.w400,
+              color: focused || on ? Colors.white : Colors.white54,
             ),
           ),
         ),
@@ -747,7 +771,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   /// Fileira de consoles/filtros do topo (layout em pé: chips).
   Widget _consoleRow() => SizedBox(
-        height: 52,
+        height: 60,
         child: ListView.builder(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.all(8),
@@ -760,40 +784,33 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: (_isTv || appSettings.tvMode) ? null : AppBar(
-        title: const Text('OpenRetroPlay'),
+        title: const Text('OpenRetroPlay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Atualizar biblioteca',
-            onPressed: () async {
-              await _scanRomFolder();
-              _fetchCovers();
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.menu_book),
-            tooltip: 'Guia de núcleos',
-            onPressed: _openCoresGuide,
-          ),
-          IconButton(
-            icon: const Icon(Icons.sports_esports),
+            icon: const Icon(Icons.sports_esports, size: 28),
             tooltip: 'Jogos homebrew grátis',
             onPressed: _openHomebrew,
           ),
           IconButton(
-            icon: const Icon(Icons.sort),
-            tooltip: 'Ordenar',
-            onPressed: _openSortMenu,
-          ),
-          IconButton(
-            icon: const Icon(Icons.folder_open),
-            tooltip: 'Trocar pasta de ROMs',
-            onPressed: _pickFolder,
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings),
+            icon: const Icon(Icons.settings, size: 28),
             tooltip: 'Configurações',
             onPressed: _openSettings,
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert, size: 28),
+            tooltip: 'Mais opções',
+            onSelected: (v) async {
+              if (v == 'refresh') { await _scanRomFolder(); _fetchCovers(); }
+              if (v == 'cores') _openCoresGuide();
+              if (v == 'sort') _openSortMenu();
+              if (v == 'folder') _pickFolder();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'refresh', child: Text('Atualizar biblioteca')),
+              PopupMenuItem(value: 'cores', child: Text('Guia de núcleos')),
+              PopupMenuItem(value: 'sort', child: Text('Ordenar')),
+              PopupMenuItem(value: 'folder', child: Text('Trocar pasta de ROMs')),
+            ],
           ),
         ],
       ),
@@ -802,24 +819,56 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       body: LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth > c.maxHeight && c.maxWidth >= 600;
         _isWide = wide;
-        // A/confirmar e B/voltar do controle (setas/D-pad usam o foco padrão).
-        return Focus(
-          canRequestFocus: false,
-          onKeyEvent: _onKey,
-          child: wide ? _wideLayout() : _portraitLayout(),
-        );
+        // Teclas do controle são ouvidas via HardwareKeyboard (sem um
+        // Focus cobrindo a tela inteira, que desenhava a borda verde
+        // ao redor da tela quando o controle conectava).
+        return wide ? _wideLayout() : _portraitLayout();
       }),
     );
   }
 
-  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
-    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+  bool _onHardwareKey(KeyEvent e) {
+    if (e is! KeyDownEvent) return false;
     final k = e.logicalKey;
-    // Botão A do controle: joga o jogo focado/selecionado, ou ativa
-    // o filtro/console focado. (Enter/Espaço já são tratados pelos
-    // próprios widgets focáveis.)
+    final chipIndex = _chipFocus.indexWhere((n) => n.hasFocus);
+    final gameIndex = _games.indexWhere((g) => _focusForGame(g.id).hasFocus);
+
+    // Navegação previsível entre as fileiras (layout largo):
+    // descer dos consoles volta pros jogos; subir dos jogos vai
+    // pros consoles. Esquerda/direita anda dentro da fileira.
+    if (_isWide && chipIndex >= 0) {
+      if (k == LogicalKeyboardKey.arrowDown) {
+        if (_games.isNotEmpty) {
+          final sel = _games.indexWhere((g) => g.id == _selectedId);
+          _focusForGame(_games[sel < 0 ? 0 : sel].id).requestFocus();
+        }
+        return true; // catálogo vazio: fica nos consoles
+      }
+      if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+        final next = (chipIndex + (k == LogicalKeyboardKey.arrowRight ? 1 : -1))
+            .clamp(0, _filters.length - 1);
+        _focusForChip(next).requestFocus();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowUp) return true;
+    }
+    if (_isWide && gameIndex >= 0) {
+      if (k == LogicalKeyboardKey.arrowUp) {
+        final active = _filters.indexWhere((f) => f.$2);
+        _focusForChip(active < 0 ? 0 : active).requestFocus();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+        final next = (gameIndex + (k == LogicalKeyboardKey.arrowRight ? 1 : -1))
+            .clamp(0, _games.length - 1);
+        _focusForGame(_games[next].id).requestFocus();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowDown) return true;
+    }
+
+    // Botão A: joga o jogo selecionado, ou confirma o console focado.
     if (k == LogicalKeyboardKey.gameButtonA) {
-      final chipIndex = _chipFocus.indexWhere((n) => n.hasFocus);
       if (chipIndex >= 0) {
         _applyFilter(chipIndex);
       } else {
@@ -827,9 +876,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           if (g.id == _selectedId) _play(g);
         }
       }
-      return KeyEventResult.handled;
+      return true;
     }
-    // Botão X: opções do jogo selecionado. Botão Y: favoritar/desfavoritar.
     if (k == LogicalKeyboardKey.gameButtonX ||
         k == LogicalKeyboardKey.gameButtonY) {
       for (final g in _games) {
@@ -841,24 +889,32 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           }
         }
       }
-      return KeyEventResult.handled;
+      return true;
     }
-    // Botão B / Esc: volta o foco pra fileira de consoles.
+    // Botão B / Esc: alterna entre consoles e jogos (ida e volta).
     if (k == LogicalKeyboardKey.gameButtonB ||
         k == LogicalKeyboardKey.escape ||
         k == LogicalKeyboardKey.goBack) {
-      final active = _filters.indexWhere((f) => f.$2);
-      _focusForChip(active < 0 ? 0 : active).requestFocus();
-      return KeyEventResult.handled;
+      if (chipIndex >= 0) {
+        if (_games.isNotEmpty) {
+          final sel = _games.indexWhere((g) => g.id == _selectedId);
+          _focusForGame(_games[sel < 0 ? 0 : sel].id).requestFocus();
+        }
+      } else {
+        final active = _filters.indexWhere((f) => f.$2);
+        _focusForChip(active < 0 ? 0 : active).requestFocus();
+      }
+      return true;
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   Widget _portraitLayout() => Column(children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(
-            decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search)),
+            style: const TextStyle(fontSize: 17),
+            decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search, size: 26), contentPadding: EdgeInsets.symmetric(vertical: 14)),
             onChanged: (v) { _query = v.trim(); _reload(); },
           ),
         ),
@@ -1121,13 +1177,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   /// Fileira "Continuar jogando" com os recentes.
   Widget _continueRow({bool wide = false}) {
-    final h = wide ? 118.0 : 104.0;
+    final h = wide ? 128.0 : 140.0;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
         child: Text('Continuar jogando',
             style: TextStyle(
-                fontSize: wide ? 17 : 15, fontWeight: FontWeight.w800)),
+                fontSize: wide ? 18 : 19, fontWeight: FontWeight.w800)),
       ),
       SizedBox(
         height: h,
@@ -1193,13 +1249,18 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         ),
       );
 
-  Widget _grid() => GridView.builder(
-        padding: const EdgeInsets.all(16),
-        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 170 * appSettings.coverScale, childAspectRatio: 0.72, crossAxisSpacing: 14, mainAxisSpacing: 14),
-        itemCount: _games.length,
-        itemBuilder: (_, i) => _card(_games[i]),
-      );
+  Widget _grid() => LayoutBuilder(builder: (context, c) {
+        // Capas grandes aproveitando a largura real do celular:
+        // 2 colunas em pé, mais só se a tela for bem larga.
+        final cols = c.maxWidth >= 900 ? 5 : (c.maxWidth >= 640 ? 4 : (c.maxWidth >= 480 ? 3 : 2));
+        return GridView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols, childAspectRatio: 0.72, crossAxisSpacing: 16, mainAxisSpacing: 16),
+          itemCount: _games.length,
+          itemBuilder: (_, i) => _card(_games[i]),
+        );
+      });
 
   Widget _placeholder(Game g, GameSystem s) {
     final initials = g.title.split(' ').where((w) => w.isNotEmpty).take(3).map((w) => w[0].toUpperCase()).join();
@@ -1208,7 +1269,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
             colors: [Color(s.color), const Color(0xFF0D0B16)]),
       ),
-      child: Center(child: Text(initials, style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w800, color: Colors.white54))),
+      child: Center(child: Text(initials, style: const TextStyle(fontSize: 46, fontWeight: FontWeight.w800, color: Colors.white54))),
     );
   }
 
@@ -1224,11 +1285,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 colors: [Color(0x00000000), Color(0xCC000000)], stops: [0.55, 1]),
           ),
         ),
-        Positioned(top: 8, left: 8, child: Text(s.name, style: const TextStyle(fontSize: 11, shadows: [Shadow(blurRadius: 4)]))),
+        Positioned(top: 10, left: 10, child: Text(s.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, shadows: [Shadow(blurRadius: 4)]))),
         if (g.favorite) const Positioned(top: 6, right: 8, child: Icon(Icons.star, color: Color(0xFFFFD23F), size: 20)),
         if (showTitle)
           Positioned(left: 8, right: 8, bottom: 8,
-              child: Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+              child: Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
       ]);
 
   Widget _card(Game g) {

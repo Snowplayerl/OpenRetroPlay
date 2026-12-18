@@ -25,6 +25,10 @@ class OpenRetroPlayApp extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: appSettings,
         builder: (_, __) {
+          // Reafirma a cada build: sem destaque tradicional de foco
+          // (a borda verde ao redor da tela com o controle conectado).
+          FocusManager.instance.highlightStrategy =
+              FocusHighlightStrategy.alwaysTouch;
           final accent = Color(appSettings.accent);
           final dark = appSettings.dark;
           return MaterialApp(
@@ -42,6 +46,12 @@ class OpenRetroPlayApp extends StatelessWidget {
               ),
               focusColor: Colors.transparent,
               hoverColor: Colors.transparent,
+              highlightColor: Colors.transparent,
+              splashColor: Colors.transparent,
+              inputDecorationTheme: const InputDecorationTheme(
+                focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: Colors.white38)),
+              ),
             ),
             home: const LibraryPage(),
           );
