@@ -37,8 +37,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   /// Recentes para a fileira "Continuar jogando".
   List<Game> _recents = [];
 
-  /// Modo TV detectado no aparelho (TV Box).
-  bool _isTv = false;
+  /// TV Box liga o modo console sozinho na primeira abertura;
+  /// dá para sair pelo botão/B/Esc, sem religar sozinho.
+  bool _tvAutoDone = false;
 
   /// Jogo aberto no RetroArch e quando (tempo jogado estimado).
   Game? _playingGame;
@@ -55,6 +56,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   final _chipScroll = ScrollController();
   int? _focusedChip;
   bool _isWide = false;
+
+  /// Navegação por controle: quem manda é este estado, NÃO o foco
+  /// real do Flutter. Antes a navegação dependia de
+  /// FocusNode.hasFocus e travava ao subir para os consoles (o
+  /// foco se perdia entre as fileiras e descer não voltava).
+  /// true = seleção nos consoles; false = seleção nos jogos.
+  bool _consoleRow = false;
+  DateTime? _lastRepeat;
   bool _initialFocusDone = false;
   double _coverExtent = 0;
 
@@ -126,8 +135,26 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   Future<void> _detectTv() async {
     final tv = await RetroArchService.isTv();
-    if (mounted) setState(() => _isTv = tv);
+    if (!mounted) return;
+    // TV Box: entra no modo console sozinho uma vez. Depois quem
+    // manda é o botão de sair/entrar (e o B/Esc), sem religar.
+    if (tv && !_tvAutoDone && !appSettings.consoleMode) {
+      _tvAutoDone = true;
+      _setConsoleMode(true);
+      return;
+    }
     _applyImmersive();
+  }
+
+  bool get _consoleMode => appSettings.consoleMode;
+
+  /// Entra/sai do modo console: tela cheia deitado, layout estilo
+  /// console. Fora dele, orientação livre e barras normais.
+  void _setConsoleMode(bool on) {
+    appSettings.consoleMode = on;
+    appSettings.save(); // avisa a tela (listener) e guarda a escolha
+    _applyImmersive();
+    if (mounted) setState(() {});
   }
 
   void _onSettingsChanged() {
@@ -136,9 +163,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     if (_db != null) _reload();
   }
 
-  /// Modo TV: tela cheia sem barras do Android (TV Box ou opção).
+  /// Modo console: tela cheia sem barras e deitado. Fora dele,
+  /// nada travado.
   void _applyImmersive() {
-    RetroArchService.setImmersive(_isTv || appSettings.tvMode);
+    RetroArchService.setImmersive(_consoleMode);
+    SystemChrome.setPreferredOrientations(_consoleMode
+        ? const [
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]
+        : DeviceOrientation.values);
   }
 
   void _openSettings() {
@@ -632,14 +666,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     appSettings.click();
     _filters[i].$3();
     await _reload();
-    // Comportamento previsível: trocou de console/filtro, foco vai
-    // pro primeiro jogo da lista nova (na tela larga).
-    if (_isWide && _games.isNotEmpty && mounted) {
-      _focusForGame(_games.first.id).requestFocus();
-    } else if (_isWide && mounted) {
-      // Catálogo vazio: fica na fileira de consoles, sem perder o foco.
-      _focusForChip(i).requestFocus();
-    }
+    if (!mounted) return;
+    // Comportamento previsível: trocou de console/filtro, seleção
+    // vai pro primeiro jogo da lista nova. Catálogo vazio: fica
+    // nos consoles, e descer/B volta assim que houver jogo.
+    setState(() {
+      _focusedChip = i;
+      _consoleRow = _games.isEmpty;
+    });
+    _syncFocus();
+    if (_games.isNotEmpty) _scrollGameTo(0);
   }
 
   Widget _chip(int i) {
@@ -647,11 +683,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Focus(
-        onFocusChange: (has) { if (has && _focusedChip != i) setState(() => _focusedChip = i); },
+        onFocusChange: (has) {
+          if (has && (_focusedChip != i || !_consoleRow)) {
+            setState(() { _focusedChip = i; _consoleRow = true; });
+          }
+        },
         child: ChoiceChip(
         focusNode: _focusForChip(i),
-        side: BorderSide(color: _focusedChip == i ? const Color(0xFF35E0C2) : Colors.white24, width: _focusedChip == i ? 2.5 : 1),
-        labelStyle: TextStyle(fontSize: 15, fontWeight: _focusedChip == i || on ? FontWeight.w800 : FontWeight.w500),
+        side: BorderSide(color: _consoleRow && _focusedChip == i ? const Color(0xFF35E0C2) : Colors.white24, width: _consoleRow && _focusedChip == i ? 2.5 : 1),
+        labelStyle: TextStyle(fontSize: 15, fontWeight: (_consoleRow && _focusedChip == i) || on ? FontWeight.w800 : FontWeight.w500),
         label: Text(label),
         selected: on,
         onSelected: (_) => _applyFilter(i),
@@ -696,7 +736,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     final text = sys != null
         ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
         : ['TUDO', '★', '◷', '▦'][i];
-    final focused = _focusedChip == i;
+    final focused = _consoleRow && _focusedChip == i;
     final size = focused ? 66.0 : (on ? 60.0 : 50.0);
     return Padding(
       padding: const EdgeInsets.only(right: 14),
@@ -706,11 +746,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           // Foco = destaque: passou pela bolinha, já destaca, sem clicar.
           onFocusChange: (has) {
             if (!has) return;
-            if (_focusedChip != i) { appSettings.click(); setState(() => _focusedChip = i); }
-            if (_chipScroll.hasClients) {
-              final target = (i * 80.0 - 64).clamp(0.0, _chipScroll.position.maxScrollExtent);
-              _chipScroll.animateTo(target, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+            if (_focusedChip != i || !_consoleRow) {
+              appSettings.click();
+              setState(() { _focusedChip = i; _consoleRow = true; });
             }
+            _scrollChipTo(i);
           },
           customBorder: const CircleBorder(),
           focusColor: Colors.transparent,
@@ -783,9 +823,14 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: (_isTv || appSettings.tvMode) ? null : AppBar(
+      appBar: _consoleMode ? null : AppBar(
         title: const Text('OpenRetroPlay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.tv, size: 28),
+            tooltip: 'Entrar no modo console',
+            onPressed: () => _setConsoleMode(true),
+          ),
           IconButton(
             icon: const Icon(Icons.sports_esports, size: 28),
             tooltip: 'Jogos homebrew grátis',
@@ -817,7 +862,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       // Tela larga (horizontal/TV Box): layout estilo console.
       // Em pé: grade atual, sem travar a orientação.
       body: LayoutBuilder(builder: (context, c) {
-        final wide = c.maxWidth > c.maxHeight && c.maxWidth >= 600;
+        final wide = _consoleMode ||
+            (c.maxWidth > c.maxHeight && c.maxWidth >= 600);
         _isWide = wide;
         // Teclas do controle são ouvidas via HardwareKeyboard (sem um
         // Focus cobrindo a tela inteira, que desenhava a borda verde
@@ -827,84 +873,205 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     );
   }
 
+  // --- Navegação por controle (estado próprio, sem depender do
+  // foco real do Flutter, que se perdia entre as fileiras) ---
+
+  void _scrollChipTo(int i) {
+    if (!_chipScroll.hasClients) return;
+    final target = (i * 80.0 - 64)
+        .clamp(0.0, _chipScroll.position.maxScrollExtent)
+        .toDouble();
+    _chipScroll.animateTo(target,
+        duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+  }
+
+  void _scrollGameTo(int index) {
+    if (!_coverScroll.hasClients || _coverExtent <= 0) return;
+    final target = (index * _coverExtent - 48)
+        .clamp(0.0, _coverScroll.position.maxScrollExtent)
+        .toDouble();
+    _coverScroll.animateTo(target,
+        duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+  }
+
+  /// Mantém o foco real do Flutter alinhado com o estado (para o
+  /// toque e acessibilidade), mas quem manda é o estado.
+  void _syncFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_consoleRow) {
+        _focusForChip(_focusedChip ?? 0).requestFocus();
+      } else if (_selectedId != null) {
+        _focusForGame(_selectedId!).requestFocus();
+      }
+    });
+  }
+
+  void _goConsoles() {
+    final active = _filters.indexWhere((f) => f.$2);
+    setState(() {
+      _consoleRow = true;
+      _focusedChip ??= active < 0 ? 0 : active;
+    });
+    _scrollChipTo(_focusedChip!);
+    _syncFocus();
+  }
+
+  void _goGames() {
+    if (_games.isEmpty) return; // catálogo vazio: fica nos consoles
+    final sel = _games.indexWhere((g) => g.id == _selectedId);
+    setState(() {
+      _consoleRow = false;
+      _selectedId = _games[sel < 0 ? 0 : sel].id;
+    });
+    _scrollGameTo(sel < 0 ? 0 : sel);
+    _syncFocus();
+  }
+
+  void _moveChip(int delta) {
+    final next = ((_focusedChip ?? 0) + delta)
+        .clamp(0, _filters.length - 1)
+        .toInt();
+    if (next == _focusedChip) return;
+    appSettings.click();
+    setState(() => _focusedChip = next);
+    _scrollChipTo(next);
+    _syncFocus();
+  }
+
+  void _moveGame(int delta) {
+    if (_games.isEmpty) return;
+    final cur = _games.indexWhere((g) => g.id == _selectedId);
+    final next = ((cur < 0 ? 0 : cur) + delta)
+        .clamp(0, _games.length - 1)
+        .toInt();
+    if (next == cur) return;
+    appSettings.click();
+    setState(() => _selectedId = _games[next].id);
+    _scrollGameTo(next);
+    _syncFocus();
+  }
+
   bool _onHardwareKey(KeyEvent e) {
-    if (e is! KeyDownEvent) return false;
+    if (!mounted) return false;
+    // Outra tela por cima (configurações, homebrew, diálogo):
+    // não navega na biblioteca escondida atrás dela.
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
     final k = e.logicalKey;
-    final chipIndex = _chipFocus.indexWhere((n) => n.hasFocus);
-    final gameIndex = _games.indexWhere((g) => _focusForGame(g.id).hasFocus);
+    final isDown = e is KeyDownEvent;
+    final isRepeat = e is KeyRepeatEvent;
+    if (!isDown && !isRepeat) return false;
 
-    // Navegação previsível entre as fileiras (layout largo):
-    // descer dos consoles volta pros jogos; subir dos jogos vai
-    // pros consoles. Esquerda/direita anda dentro da fileira.
-    if (_isWide && chipIndex >= 0) {
-      if (k == LogicalKeyboardKey.arrowDown) {
-        if (_games.isNotEmpty) {
-          final sel = _games.indexWhere((g) => g.id == _selectedId);
-          _focusForGame(_games[sel < 0 ? 0 : sel].id).requestFocus();
-        }
-        return true; // catálogo vazio: fica nos consoles
-      }
-      if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
-        final next = (chipIndex + (k == LogicalKeyboardKey.arrowRight ? 1 : -1))
-            .clamp(0, _filters.length - 1);
-        _focusForChip(next).requestFocus();
+    // Digitando na busca: deixa o teclado em paz (Esc/B sai do campo).
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    final editing = focusCtx != null &&
+        focusCtx.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (editing) {
+      if (isDown &&
+          (k == LogicalKeyboardKey.escape ||
+              k == LogicalKeyboardKey.goBack)) {
+        FocusManager.instance.primaryFocus?.unfocus();
+        _syncFocus();
         return true;
       }
-      if (k == LogicalKeyboardKey.arrowUp) return true;
+      return false;
     }
-    if (_isWide && gameIndex >= 0) {
+
+    final isArrow = k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown;
+    // Segurar a seta/analógico repete: anda de novo, com freio.
+    if (isRepeat) {
+      if (!_isWide || !isArrow) return false;
+      final now = DateTime.now();
+      if (_lastRepeat != null &&
+          now.difference(_lastRepeat!).inMilliseconds < 110) {
+        return true;
+      }
+      _lastRepeat = now;
+    }
+
+    if (_isWide && isArrow) {
       if (k == LogicalKeyboardKey.arrowUp) {
-        final active = _filters.indexWhere((f) => f.$2);
-        _focusForChip(active < 0 ? 0 : active).requestFocus();
-        return true;
+        if (!_consoleRow) _goConsoles();
+      } else if (k == LogicalKeyboardKey.arrowDown) {
+        if (_consoleRow) _goGames();
+      } else {
+        final delta = k == LogicalKeyboardKey.arrowRight ? 1 : -1;
+        if (_consoleRow) {
+          _moveChip(delta);
+        } else {
+          _moveGame(delta);
+        }
       }
-      if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
-        final next = (gameIndex + (k == LogicalKeyboardKey.arrowRight ? 1 : -1))
-            .clamp(0, _games.length - 1);
-        _focusForGame(_games[next].id).requestFocus();
-        return true;
-      }
-      if (k == LogicalKeyboardKey.arrowDown) return true;
+      return true;
     }
+    if (!isDown) return false;
 
-    // Botão A: joga o jogo selecionado, ou confirma o console focado.
-    if (k == LogicalKeyboardKey.gameButtonA) {
-      if (chipIndex >= 0) {
-        _applyFilter(chipIndex);
+    // Botão A (ou Enter/Select do D-pad): confirma a seleção.
+    if (k == LogicalKeyboardKey.gameButtonA ||
+        k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.select) {
+      if (!_isWide) return false;
+      if (_consoleRow) {
+        _applyFilter(_focusedChip ?? 0);
       } else {
-        for (final g in _games) {
-          if (g.id == _selectedId) _play(g);
+        final g = _selectedGame;
+        if (g != null) _play(g);
+      }
+      return true;
+    }
+    if (_isWide &&
+        (k == LogicalKeyboardKey.gameButtonX ||
+            k == LogicalKeyboardKey.gameButtonY)) {
+      final g = _selectedGame;
+      if (g != null && !_consoleRow) {
+        if (k == LogicalKeyboardKey.gameButtonX) {
+          _options(g);
+        } else {
+          _db!.setFavorite(g.id, !g.favorite).then((_) => _reload());
         }
       }
       return true;
     }
-    if (k == LogicalKeyboardKey.gameButtonX ||
-        k == LogicalKeyboardKey.gameButtonY) {
-      for (final g in _games) {
-        if (g.id == _selectedId) {
-          if (k == LogicalKeyboardKey.gameButtonX) {
-            _options(g);
-          } else {
-            _db!.setFavorite(g.id, !g.favorite).then((_) => _reload());
-          }
-        }
+    // Esc: sai do modo console; fora dele, volta pros jogos.
+    if (k == LogicalKeyboardKey.escape) {
+      if (_consoleMode) {
+        _setConsoleMode(false);
+        return true;
       }
+      if (_isWide && _consoleRow) {
+        _goGames();
+        return true;
+      }
+      return false;
+    }
+    // B: entra/sai do modo console (pedido do Idiney). Trocar de
+    // fileira continua nas setas/D-pad (subir/descer). No menu de
+    // opções o B continua fechando o menu: lá quem ouve é o
+    // próprio menu, e este handler nem roda (rota não é a atual).
+    if (k == LogicalKeyboardKey.gameButtonB) {
+      _setConsoleMode(!_consoleMode);
       return true;
     }
-    // Botão B / Esc: alterna entre consoles e jogos (ida e volta).
-    if (k == LogicalKeyboardKey.gameButtonB ||
-        k == LogicalKeyboardKey.escape ||
-        k == LogicalKeyboardKey.goBack) {
-      if (chipIndex >= 0) {
-        if (_games.isNotEmpty) {
-          final sel = _games.indexWhere((g) => g.id == _selectedId);
-          _focusForGame(_games[sel < 0 ? 0 : sel].id).requestFocus();
-        }
-      } else {
-        final active = _filters.indexWhere((f) => f.$2);
-        _focusForChip(active < 0 ? 0 : active).requestFocus();
+    // Voltar do Android: consoles -> jogos; jogos -> consoles;
+    // fora do layout largo, sai do modo console se estiver nele.
+    if (k == LogicalKeyboardKey.goBack) {
+      if (_isWide && _consoleRow && _games.isNotEmpty) {
+        _goGames();
+        return true;
       }
-      return true;
+      if (_isWide && !_consoleRow) {
+        _goConsoles();
+        return true;
+      }
+      if (_consoleMode) {
+        _setConsoleMode(false);
+        return true;
+      }
+      return false;
     }
     return false;
   }
@@ -965,14 +1132,28 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           border: Border(top: BorderSide(color: Colors.white12)),
         ),
         child: Row(children: [
-          _hint('A', 'Jogar'),
-          _hint('B', 'Consoles'),
+          _hint('A', _consoleRow ? 'Abrir' : 'Jogar'),
+          _hint('B', 'Modo console'),
           _hint('X', 'Opções'),
           _hint('Y', 'Favoritar'),
           _hint('⌨', 'Buscar'),
           const Spacer(),
-          const Text('Setas: navegar',
-              style: TextStyle(fontSize: 14, color: Colors.white54)),
+          // Botão visível para entrar/sair do modo console (toque).
+          // Sem foco de controle: quem navega é o estado da tela.
+          Focus(
+            canRequestFocus: false,
+            child: _consoleMode
+                ? FilledButton.icon(
+                    onPressed: () => _setConsoleMode(false),
+                    icon: const Icon(Icons.fullscreen_exit, size: 18),
+                    label: const Text('Sair do modo console'),
+                  )
+                : OutlinedButton.icon(
+                    onPressed: () => _setConsoleMode(true),
+                    icon: const Icon(Icons.fullscreen, size: 18),
+                    label: const Text('Modo console'),
+                  ),
+          ),
         ]),
       );
 
@@ -1112,26 +1293,20 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             // Foco = seleção: passar pelo jogo com o controle já destaca.
             onFocusChange: (has) {
               if (!has) return;
-              if (_selectedId != g.id) {
+              if (_selectedId != g.id || _consoleRow) {
                 appSettings.click();
-                setState(() => _selectedId = g.id);
+                setState(() { _selectedId = g.id; _consoleRow = false; });
               }
-              if (_coverScroll.hasClients && _coverExtent > 0) {
-                final target = (index * _coverExtent - 48)
-                    .clamp(0.0, _coverScroll.position.maxScrollExtent);
-                _coverScroll.animateTo(target,
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut);
-              }
+              _scrollGameTo(index);
             },
             borderRadius: BorderRadius.circular(16),
             focusColor: Colors.transparent,
             hoverColor: Colors.transparent,
             onTap: () {
-              if (selected) {
+              if (selected && !_consoleRow) {
                 _play(g);
               } else {
-                setState(() => _selectedId = g.id);
+                setState(() { _selectedId = g.id; _consoleRow = false; });
                 _focusForGame(g.id).requestFocus();
               }
             },
@@ -1145,12 +1320,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: selected ? const Color(0xFF35E0C2) : Colors.transparent,
+                  color: selected && !_consoleRow ? const Color(0xFF35E0C2) : (selected ? Colors.white38 : Colors.transparent),
                   width: 3,
                 ),
               ),
               child: Opacity(
-                opacity: selected ? 1 : 0.65,
+                opacity: selected && !_consoleRow ? 1 : 0.65,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(13),
                   child: _coverArt(g, s, showTitle: false),
@@ -1199,6 +1374,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               child: SizedBox(
                 width: h * 0.72,
                 child: InkWell(
+                  canRequestFocus: false,
                   borderRadius: BorderRadius.circular(12),
                   onTap: () => _play(g),
                   onLongPress: () => _options(g),

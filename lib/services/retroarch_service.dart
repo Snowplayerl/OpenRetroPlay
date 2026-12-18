@@ -183,7 +183,7 @@ class RetroArchService {
     }
   }
 
-  /// Tela cheia sem as barras do Android (modo TV).
+  /// Tela cheia sem as barras do Android (modo console).
   static Future<void> setImmersive(bool enabled) async {
     if (!Platform.isAndroid) return;
     try {

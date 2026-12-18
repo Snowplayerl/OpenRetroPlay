@@ -9,7 +9,7 @@ import '../services/backup_service.dart';
 import '../services/save_service.dart';
 import '../services/update_service.dart';
 
-/// Configurações e ferramentas: tema, capas, sons, modo TV,
+/// Configurações e ferramentas: tema, capas, sons, modo console,
 /// backup, duplicados, saves, estatísticas e atualização.
 class SettingsPage extends StatefulWidget {
   final LibraryDb db;
@@ -206,7 +206,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 onChanged: (v) { appSettings.coverScale = v; appSettings.save(); },
               ),
             ),
-            const _Section('Som e TV'),
+            const _Section('Som e modo console'),
             SwitchListTile(
               title: const Text('Sons de navegação'),
               subtitle: const Text('Clique suave ao navegar e confirmar'),
@@ -214,11 +214,11 @@ class _SettingsPageState extends State<SettingsPage> {
               onChanged: (v) { appSettings.sounds = v; appSettings.save(); },
             ),
             SwitchListTile(
-              title: const Text('Modo TV'),
+              title: const Text('Modo console'),
               subtitle: const Text(
-                  'Tela cheia sem as barras do Android. Liga sozinho numa TV Box.'),
-              value: appSettings.tvMode,
-              onChanged: (v) { appSettings.tvMode = v; appSettings.save(); },
+                  'Tela cheia deitado, estilo console. Dá para sair pelo botão na tela, pelo B ou pelo Esc. Liga sozinho numa TV Box.'),
+              value: appSettings.consoleMode,
+              onChanged: (v) { appSettings.consoleMode = v; appSettings.save(); },
             ),
             const _Section('Biblioteca'),
             ListTile(

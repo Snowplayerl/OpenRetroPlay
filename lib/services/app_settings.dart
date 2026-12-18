@@ -5,14 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-/// Preferências do app (tema, cor, tamanho das capas, sons, TV).
+/// Preferências do app (tema, cor, tamanho das capas, sons, modo console).
 /// Guardadas num JSON simples na pasta interna do app.
 class AppSettings extends ChangeNotifier {
   bool dark = true;
   int accent = 0xFFFF3D7F;
   double coverScale = 1.0; // 0.7 .. 1.4
   bool sounds = true;
-  bool tvMode = false;
+  bool consoleMode = false;
   String sort = 'name'; // name | system | recent | playtime
 
   static const accents = <(String, int)>[
@@ -40,7 +40,8 @@ class AppSettings extends ChangeNotifier {
       accent = (m['accent'] as num?)?.toInt() ?? accent;
       coverScale = ((m['coverScale'] as num?)?.toDouble() ?? 1.0).clamp(0.7, 1.4);
       sounds = m['sounds'] != false;
-      tvMode = m['tvMode'] == true;
+      // 'tvMode' é a chave antiga do modo console.
+      consoleMode = (m['consoleMode'] ?? m['tvMode']) == true;
       sort = m['sort'] as String? ?? 'name';
     } catch (_) {}
   }
@@ -54,7 +55,8 @@ class AppSettings extends ChangeNotifier {
         'accent': accent,
         'coverScale': coverScale,
         'sounds': sounds,
-        'tvMode': tvMode,
+        'consoleMode': consoleMode,
+        'tvMode': consoleMode,
         'sort': sort,
       }));
     } catch (_) {}

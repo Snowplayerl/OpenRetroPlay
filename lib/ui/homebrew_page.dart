@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../data/homebrew_catalog.dart';
 import '../data/library_db.dart';
 import '../data/systems.dart';
+import '../services/external_catalog_service.dart';
 import '../services/homebrew_service.dart';
 
 /// Biblioteca homebrew online: só jogos gratuitos com permissão do
@@ -20,17 +21,55 @@ class _HomebrewPageState extends State<HomebrewPage> {
   final _downloaded = <String, bool>{};
   final _busy = <String, double?>{};
 
+  /// Catálogo externo (catalogo.json + ZIP nos Releases do projeto).
+  ExternalCatalog? _external;
+  String? _externalError;
+  bool _externalLoading = true;
+
   @override
   void initState() {
     super.initState();
     _refresh();
+    _loadExternal();
   }
 
   Future<void> _refresh() async {
     for (final g in homebrewCatalog) {
       _downloaded[g.id] = await HomebrewService.isDownloaded(widget.romFolder, g);
     }
+    final ext = _external;
+    if (ext != null) {
+      for (final g in ext.games) {
+        _downloaded[g.id] =
+            await HomebrewService.isDownloaded(widget.romFolder, g);
+      }
+    }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _loadExternal() async {
+    setState(() {
+      _externalLoading = true;
+      _externalError = null;
+    });
+    try {
+      final catalog = await ExternalCatalogService.fetch();
+      if (!mounted) return;
+      setState(() {
+        _external = catalog;
+        _externalLoading = false;
+      });
+      _refresh();
+    } catch (e) {
+      // Sem catálogo publicado/sem internet: avisa na seção, sem
+      // quebrar o resto da tela.
+      if (!mounted) return;
+      setState(() {
+        _external = null;
+        _externalError = '$e';
+        _externalLoading = false;
+      });
+    }
   }
 
   void _msg(String m) => ScaffoldMessenger.of(context)
@@ -39,10 +78,19 @@ class _HomebrewPageState extends State<HomebrewPage> {
   Future<void> _download(HomebrewGame g) async {
     setState(() => _busy[g.id] = null);
     try {
-      await HomebrewService.download(widget.romFolder, g,
-          onProgress: (v) {
-        if (mounted) setState(() => _busy[g.id] = v);
-      });
+      final ext = _external;
+      if (ext != null && ext.games.any((x) => x.id == g.id)) {
+        // Jogo do catálogo externo: sai de dentro do ZIP da release.
+        await ExternalCatalogService.downloadGame(widget.romFolder, ext, g,
+            onProgress: (v) {
+          if (mounted) setState(() => _busy[g.id] = v);
+        });
+      } else {
+        await HomebrewService.download(widget.romFolder, g,
+            onProgress: (v) {
+          if (mounted) setState(() => _busy[g.id] = v);
+        });
+      }
       await widget.db.scanFolder(widget.romFolder);
       _msg('"${g.title}" baixado! Ele já está na biblioteca principal.');
     } catch (e) {
@@ -82,32 +130,104 @@ class _HomebrewPageState extends State<HomebrewPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Jogos homebrew grátis')),
-      body: homebrewCatalog.isEmpty
-          ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'O catálogo ainda está sendo montado, só com jogos '
-                  'gratuitos e permissão comprovada dos autores. '
-                  'Volte numa próxima atualização do app!',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            )
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text(
-                  'Jogos feitos por fãs e autores independentes, grátis e '
-                  'com permissão de distribuição. O download vem direto '
-                  'da fonte do autor, sem cadastro.',
-                  style: TextStyle(height: 1.4),
-                ),
-                const SizedBox(height: 16),
-                for (final g in homebrewCatalog) _card(g),
-              ],
-            ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Catálogo do projeto',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Jogos do catalogo.json publicado nos Releases do '
+            'OpenRetroPlay, baixados do ZIP da release direto para '
+            'a sua biblioteca.',
+            style: TextStyle(height: 1.4, color: Colors.white70),
+          ),
+          const SizedBox(height: 12),
+          ..._externalSection(),
+          const SizedBox(height: 20),
+          const Text(
+            'Homebrew curado',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Jogos feitos por fãs e autores independentes, grátis e '
+            'com permissão de distribuição. O download vem direto '
+            'da fonte do autor, sem cadastro.',
+            style: TextStyle(height: 1.4, color: Colors.white70),
+          ),
+          const SizedBox(height: 16),
+          for (final g in homebrewCatalog) _card(g),
+        ],
+      ),
     );
+  }
+
+  List<Widget> _externalSection() {
+    if (_externalLoading) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Row(children: [
+            SizedBox(
+                width: 20, height: 20, child: CircularProgressIndicator()),
+            SizedBox(width: 12),
+            Expanded(child: Text('Procurando o catalogo.json nos Releases…')),
+          ]),
+        ),
+      ];
+    }
+    final ext = _external;
+    if (ext == null) {
+      return [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_externalError ?? 'Catálogo não encontrado.',
+                      style: const TextStyle(height: 1.4)),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _loadExternal,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Procurar de novo'),
+                  ),
+                ]),
+          ),
+        ),
+      ];
+    }
+    if (ext.games.isEmpty) {
+      return [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'O catalogo.json foi encontrado, mas nenhum jogo dele '
+              'pôde entrar (confira nome, console, autor e licença '
+              'de cada jogo).',
+              style: const TextStyle(height: 1.4),
+            ),
+          ),
+        ),
+      ];
+    }
+    return [
+      if (ext.skipped > 0)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            '${ext.skipped} jogo(s) do catalogo.json foram ignorados '
+            'por faltar nome, console válido, autor ou licença.',
+            style: const TextStyle(color: Colors.white60),
+          ),
+        ),
+      for (final g in ext.games) _card(g),
+    ];
   }
 
   Widget _card(HomebrewGame g) {
@@ -140,18 +260,26 @@ class _HomebrewPageState extends State<HomebrewPage> {
           ],
           const SizedBox(height: 8),
           Wrap(spacing: 8, children: [
-            TextButton.icon(
-              onPressed: () => launchUrl(Uri.parse(g.pageUrl),
-                  mode: LaunchMode.externalApplication),
-              icon: const Icon(Icons.open_in_new, size: 16),
-              label: const Text('Página do autor'),
-            ),
-            TextButton.icon(
-              onPressed: () => launchUrl(Uri.parse(g.licenseUrl),
-                  mode: LaunchMode.externalApplication),
-              icon: const Icon(Icons.verified, size: 16),
-              label: Text('Licença: ${g.license}'),
-            ),
+            if (g.pageUrl.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => launchUrl(Uri.parse(g.pageUrl),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('Página do autor'),
+              ),
+            if (g.licenseUrl.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => launchUrl(Uri.parse(g.licenseUrl),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.verified, size: 16),
+                label: Text('Licença: ${g.license}'),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('Licença: ${g.license}',
+                    style: const TextStyle(color: Colors.white60)),
+              ),
           ]),
           const SizedBox(height: 8),
           if (busy)
