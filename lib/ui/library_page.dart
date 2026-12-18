@@ -554,6 +554,49 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     await _reload();
   }
 
+  /// Apelido de capa: nome oficial para buscar a thumbnail no
+  /// Libretro quando o arquivo local tem outro nome (tradução
+  /// pt-BR etc.), sem renomear o arquivo nem o jogo.
+  Future<void> _editCoverName(Game g) async {
+    final controller = TextEditingController(text: g.coverName ?? '');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nome para buscar a capa'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text(
+            'Nome oficial do jogo no banco de capas do Libretro, '
+            'ex.: "Pokemon - Emerald Version (USA, Europe)". '
+            'O arquivo e o nome na biblioteca continuam como estão. '
+            'Deixe vazio para voltar a usar o nome do arquivo.',
+            style: TextStyle(height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Nome oficial do jogo',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Salvar e buscar capa')),
+        ],
+      ),
+    );
+    if (name == null || _db == null) return;
+    await _db!.setCoverName(g.id, name.isEmpty ? null : name);
+    await _reload();
+    _fetchCovers();
+  }
+
   Future<void> _pickCoverFromGame(Game target) async {
     final all = await _db!.all();
     final withCover = all.where((g) => g.hasCover && g.id != target.id).toList();
@@ -641,6 +684,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               title: Text('Tempo jogado: ${g.playTimeLabel}'),
               subtitle: const Text('Estimativa pelo tempo no RetroArch'),
             ),
+          ListTile(
+            leading: const Icon(Icons.badge),
+            title: const Text('Nome para buscar a capa'),
+            subtitle: Text(g.coverName ??
+                'Para ROM traduzida: nome oficial do jogo no Libretro'),
+            onTap: () { Navigator.pop(ctx); _editCoverName(g); },
+          ),
           ListTile(
             leading: const Icon(Icons.refresh),
             title: const Text('Buscar capa de novo'),
@@ -810,7 +860,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   /// Fileira de consoles/filtros do topo (layout em pé: chips).
-  Widget _consoleRow() => SizedBox(
+  Widget _consoleChipsRow() => SizedBox(
         height: 60,
         child: ListView.builder(
           scrollDirection: Axis.horizontal,
@@ -1067,7 +1117,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             onChanged: (v) { _query = v.trim(); _reload(); },
           ),
         ),
-        _consoleRow(),
+        _consoleChipsRow(),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)

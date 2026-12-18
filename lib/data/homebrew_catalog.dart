@@ -18,6 +18,10 @@ class HomebrewGame {
   final String? sha256; // hash esperado, quando conhecido
   final String description;
 
+  /// Nome oficial para buscar a capa no Libretro, quando o nome
+  /// local do arquivo/jogo difere dele (ex.: tradução pt-BR).
+  final String? coverName;
+
   const HomebrewGame({
     required this.id,
     required this.title,
@@ -31,6 +35,7 @@ class HomebrewGame {
     this.sizeBytes = 0,
     this.sha256,
     this.description = '',
+    this.coverName,
   });
 }
 

@@ -27,6 +27,11 @@ import 'homebrew_service.dart';
 ///       "licencaUrl": "https://...", // opcional, link da permissão
 ///       "paginaUrl": "https://...",  // opcional, página do autor
 ///       "descricao": "...",          // opcional
+///       "capa": "Pokemon - Emerald Version (USA, Europe)",
+///                                    // opcional: nome oficial para
+///                                    // buscar a capa no Libretro,
+///                                    // quando o arquivo local tem
+///                                    // outro nome (ex.: pt-BR)
 ///       "tamanho": 123456,           // opcional, bytes
 ///       "sha256": "abc..."           // opcional, hash do arquivo do jogo
 ///     }
@@ -221,6 +226,9 @@ class ExternalCatalogService {
             ? null
             : field(e, ['sha256', 'hash']),
         description: field(e, ['descricao', 'descrição', 'description']),
+        coverName: field(e, ['capa', 'cover', 'nomeCapa', 'capaNome']).isEmpty
+            ? null
+            : field(e, ['capa', 'cover', 'nomeCapa', 'capaNome']),
       ));
     }
     return ExternalCatalog(

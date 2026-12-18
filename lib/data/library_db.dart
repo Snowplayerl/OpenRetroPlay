@@ -12,12 +12,12 @@ class LibraryDb {
     final dir = await databaseFactory.getDatabasesPath();
     final db = await databaseFactory.openDatabase(p.join(dir, 'fliperama.db'),
         options: OpenDatabaseOptions(
-            version: 3,
+            version: 4,
             onCreate: (d, v) async {
               await d.execute('CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT, path TEXT UNIQUE, '
                   'system TEXT, favorite INTEGER DEFAULT 0, last_played INTEGER, cover TEXT, '
                   'cover_manual INTEGER DEFAULT 0, play_seconds INTEGER DEFAULT 0, '
-                  'file_size INTEGER DEFAULT 0)');
+                  'file_size INTEGER DEFAULT 0, cover_name TEXT)');
             },
             onUpgrade: (d, oldV, newV) async {
               if (oldV < 2) await d.execute('ALTER TABLE games ADD COLUMN cover TEXT');
@@ -25,6 +25,9 @@ class LibraryDb {
                 await d.execute('ALTER TABLE games ADD COLUMN cover_manual INTEGER DEFAULT 0');
                 await d.execute('ALTER TABLE games ADD COLUMN play_seconds INTEGER DEFAULT 0');
                 await d.execute('ALTER TABLE games ADD COLUMN file_size INTEGER DEFAULT 0');
+              }
+              if (oldV < 4) {
+                await d.execute('ALTER TABLE games ADD COLUMN cover_name TEXT');
               }
             }));
     return LibraryDb(db);
@@ -85,6 +88,21 @@ class LibraryDb {
   Future<void> setCover(int id, String? cover, {bool manual = false}) => db.update(
       'games', {'cover': cover, 'cover_manual': manual ? 1 : 0},
       where: 'id=?', whereArgs: [id]);
+
+  /// Apelido de busca da capa (nome oficial no Libretro) para
+  /// ROM com nome local diferente, ex.: traduzida pt-BR. Limpa a
+  /// capa atual para buscar de novo com o apelido (capa manual
+  /// escolhida na galeria não é apagada por isto: quem chama
+  /// decide; aqui só grava o apelido e marca para rebuscar).
+  Future<void> setCoverName(int id, String? name) => db.update(
+      'games',
+      {
+        'cover_name': (name == null || name.trim().isEmpty) ? null : name.trim(),
+        'cover': null,
+        'cover_manual': 0,
+      },
+      where: 'id=?',
+      whereArgs: [id]);
 
   Future<void> setFavorite(int id, bool v) =>
       db.update('games', {'favorite': v ? 1 : 0}, where: 'id=?', whereArgs: [id]);

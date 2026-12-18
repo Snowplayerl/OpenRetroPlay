@@ -15,7 +15,8 @@ void main() {
             "autor": "Autora Exemplo",
             "licenca": "MIT",
             "descricao": "Um exemplo.",
-            "tamanho": 1234
+            "tamanho": 1234,
+            "capa": "Example Game (USA)"
           },
           {"nome": "Sem Licença", "console": "nes", "autor": "Alguém"},
           {"nome": "Console Errado", "console": "xyz", "autor": "A", "licenca": "MIT"}
@@ -29,6 +30,7 @@ void main() {
     expect(c.games.first.title, 'Jogo Exemplo');
     expect(c.games.first.fileName, 'Jogo Exemplo.gba');
     expect(c.games.first.author, 'Autora Exemplo');
+    expect(c.games.first.coverName, 'Example Game (USA)');
     expect(c.skipped, 2);
   });
 

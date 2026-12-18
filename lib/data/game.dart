@@ -16,9 +16,15 @@ class Game {
   /// Tamanho do arquivo em bytes (0 = desconhecido). Usado p/ duplicados.
   final int fileSize;
 
+  /// Apelido para buscar a capa no Libretro quando o nome do
+  /// arquivo difere do oficial (ex.: ROM traduzida pt-BR).
+  /// null = usa o nome do arquivo, como sempre.
+  final String? coverName;
+
   const Game(this.id, this.title, this.path, this.system, this.favorite,
       this.lastPlayed, this.cover,
-      {this.coverManual = false, this.playSeconds = 0, this.fileSize = 0});
+      {this.coverManual = false, this.playSeconds = 0, this.fileSize = 0,
+      this.coverName});
 
   factory Game.fromMap(Map<String, Object?> m) => Game(
         m['id'] as int,
@@ -31,6 +37,7 @@ class Game {
         coverManual: (m['cover_manual'] as int? ?? 0) == 1,
         playSeconds: m['play_seconds'] as int? ?? 0,
         fileSize: m['file_size'] as int? ?? 0,
+        coverName: m['cover_name'] as String?,
       );
 
   bool get hasCover => cover != null && cover!.isNotEmpty;

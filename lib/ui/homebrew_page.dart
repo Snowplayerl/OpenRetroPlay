@@ -92,6 +92,17 @@ class _HomebrewPageState extends State<HomebrewPage> {
         });
       }
       await widget.db.scanFolder(widget.romFolder);
+      // Apelido de capa do catálogo: grava no jogo baixado para a
+      // busca automática usar o nome oficial, sem renomear nada.
+      if (g.coverName != null && g.coverName!.isNotEmpty) {
+        final all = await widget.db.all();
+        for (final game in all) {
+          if (game.system == g.system &&
+              game.path.split('/').last == g.fileName) {
+            await widget.db.setCoverName(game.id, g.coverName);
+          }
+        }
+      }
       _msg('"${g.title}" baixado! Ele já está na biblioteca principal.');
     } catch (e) {
       _msg('$e');

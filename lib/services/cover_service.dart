@@ -99,7 +99,11 @@ class CoverService {
       await lib.setCover(g.id, '');
       return 'skip';
     }
-    final name = _safe(p.basenameWithoutExtension(g.path));
+    // Apelido de capa (ROM traduzida etc.) manda na busca; sem
+    // ele, o nome do arquivo, como sempre.
+    final name = _safe((g.coverName != null && g.coverName!.isNotEmpty)
+        ? g.coverName!
+        : p.basenameWithoutExtension(g.path));
     final file = File(p.join(dir.path, '${g.id}.png'));
 
     final urls = <Uri>[
