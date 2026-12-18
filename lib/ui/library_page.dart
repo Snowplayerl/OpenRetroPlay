@@ -43,13 +43,14 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_fetching) return;
     setState(() => _fetching = true);
     try {
-      await _covers!.fetchAll(onProgress: _reload);
+      final report = await _covers!.fetchAll(onProgress: _reload);
+      if (mounted && report.tried > 0) _msg(report.text);
     } finally {
       if (mounted) setState(() => _fetching = false);
     }
   }
 
-  void _msg(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  void _msg(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
 
   Future<void> _pickFolder() async {
     if (Platform.isAndroid) await Permission.manageExternalStorage.request();
