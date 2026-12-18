@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../data/game.dart';
 import '../data/library_db.dart';
@@ -27,6 +28,36 @@ class _LibraryPageState extends State<LibraryPage> {
   /// Toque seleciona; toque no já selecionado joga; toque longo abre opções.
   int? _selectedId;
 
+  // Etapa (b): foco = seleção. Nós de foco dos jogos e dos filtros/consoles.
+  final _gameFocus = <int, FocusNode>{};
+  final _chipFocus = <FocusNode>[];
+  final _coverScroll = ScrollController();
+  bool _isWide = false;
+  bool _initialFocusDone = false;
+  double _coverExtent = 0;
+
+  FocusNode _focusForGame(int id) =>
+      _gameFocus.putIfAbsent(id, () => FocusNode(debugLabel: 'game-$id'));
+
+  FocusNode _focusForChip(int i) {
+    while (_chipFocus.length <= i) {
+      _chipFocus.add(FocusNode(debugLabel: 'chip-${_chipFocus.length}'));
+    }
+    return _chipFocus[i];
+  }
+
+  @override
+  void dispose() {
+    for (final n in _gameFocus.values) {
+      n.dispose();
+    }
+    for (final n in _chipFocus) {
+      n.dispose();
+    }
+    _coverScroll.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -50,6 +81,13 @@ class _LibraryPageState extends State<LibraryPage> {
         _selectedId = g.first.id;
       }
     });
+    // Foco inicial visível na tela larga: primeiro jogo já destacado.
+    if (_isWide && !_initialFocusDone && _games.isNotEmpty) {
+      _initialFocusDone = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusForGame(_games.first.id).requestFocus();
+      });
+    }
   }
 
   Future<void> _fetchCovers() async {
@@ -96,7 +134,19 @@ class _LibraryPageState extends State<LibraryPage> {
   void _options(Game g) {
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => Focus(
+        autofocus: true,
+        onKeyEvent: (_, e) {
+          if (e is KeyDownEvent &&
+              (e.logicalKey == LogicalKeyboardKey.gameButtonB ||
+                  e.logicalKey == LogicalKeyboardKey.escape ||
+                  e.logicalKey == LogicalKeyboardKey.goBack)) {
+            Navigator.pop(ctx);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
             title: Text(g.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -118,24 +168,52 @@ class _LibraryPageState extends State<LibraryPage> {
             onTap: () async { Navigator.pop(ctx); await _db!.setCover(g.id, null); await _reload(); _fetchCovers(); },
           ),
         ]),
+        ),
       ),
     );
   }
 
-  Widget _chip(String label, bool on, VoidCallback f) => Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: ChoiceChip(label: Text(label), selected: on, onSelected: (_) { f(); _reload(); }),
-      );
+  // Filtros/consoles da fileira do topo: (rótulo, ativo, ação).
+  List<(String, bool, VoidCallback)> get _filters => [
+        ('Todos', _mode == 'all' && _system == null, () { _mode = 'all'; _system = null; }),
+        ('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
+        ('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
+        for (final s in systems)
+          (s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
+      ];
+
+  Future<void> _applyFilter(int i) async {
+    _filters[i].$3();
+    await _reload();
+    // Comportamento previsível: trocou de console/filtro, foco vai
+    // pro primeiro jogo da lista nova (na tela larga).
+    if (_isWide && _games.isNotEmpty && mounted) {
+      _focusForGame(_games.first.id).requestFocus();
+    }
+  }
+
+  Widget _chip(int i) {
+    final (label, on, _) = _filters[i];
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        focusNode: _focusForChip(i),
+        label: Text(label),
+        selected: on,
+        onSelected: (_) => _applyFilter(i),
+      ),
+    );
+  }
 
   /// Fileira de consoles/filtros do topo (usada nos dois layouts).
   Widget _consoleRow() => SizedBox(
         height: 52,
-        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.all(8), children: [
-          _chip('Todos', _mode == 'all' && _system == null, () { _mode = 'all'; _system = null; }),
-          _chip('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
-          _chip('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
-          for (final s in systems) _chip(s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
-        ]),
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(8),
+          itemCount: _filters.length,
+          itemBuilder: (_, i) => _chip(i),
+        ),
       );
 
   @override
@@ -149,9 +227,43 @@ class _LibraryPageState extends State<LibraryPage> {
       // Em pé: grade atual, sem travar a orientação.
       body: LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth > c.maxHeight && c.maxWidth >= 600;
-        return wide ? _wideLayout() : _portraitLayout();
+        _isWide = wide;
+        // A/confirmar e B/voltar do controle (setas/D-pad usam o foco padrão).
+        return Focus(
+          canRequestFocus: false,
+          onKeyEvent: _onKey,
+          child: wide ? _wideLayout() : _portraitLayout(),
+        );
       }),
     );
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    // Botão A do controle: joga o jogo focado/selecionado, ou ativa
+    // o filtro/console focado. (Enter/Espaço já são tratados pelos
+    // próprios widgets focáveis.)
+    if (k == LogicalKeyboardKey.gameButtonA) {
+      final chipIndex = _chipFocus.indexWhere((n) => n.hasFocus);
+      if (chipIndex >= 0) {
+        _applyFilter(chipIndex);
+      } else {
+        for (final g in _games) {
+          if (g.id == _selectedId) _play(g);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    // Botão B / Esc: volta o foco pra fileira de consoles.
+    if (k == LogicalKeyboardKey.gameButtonB ||
+        k == LogicalKeyboardKey.escape ||
+        k == LogicalKeyboardKey.goBack) {
+      final active = _filters.indexWhere((f) => f.$2);
+      _focusForChip(active < 0 ? 0 : active).requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Widget _portraitLayout() => Column(children: [
@@ -190,15 +302,17 @@ class _LibraryPageState extends State<LibraryPage> {
         // Reserva espaço para o nome embaixo da capa.
         final coverH = (c.maxHeight - 64).clamp(120.0, 420.0).toDouble();
         final coverW = coverH * 0.72;
+        _coverExtent = coverW + 18;
         return ListView.builder(
+          controller: _coverScroll,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
           itemCount: _games.length,
-          itemBuilder: (_, i) => _wideCard(_games[i], coverW, coverH),
+          itemBuilder: (_, i) => _wideCard(_games[i], i, coverW, coverH),
         );
       });
 
-  Widget _wideCard(Game g, double w, double h) {
+  Widget _wideCard(Game g, int index, double w, double h) {
     final s = systems.firstWhere((x) => x.id == g.system);
     final selected = g.id == _selectedId;
     return Padding(
@@ -207,12 +321,27 @@ class _LibraryPageState extends State<LibraryPage> {
         width: w,
         child: Column(children: [
           InkWell(
+            focusNode: _focusForGame(g.id),
+            autofocus: selected,
+            // Foco = seleção: passar pelo jogo com o controle já destaca.
+            onFocusChange: (has) {
+              if (!has) return;
+              if (_selectedId != g.id) setState(() => _selectedId = g.id);
+              if (_coverScroll.hasClients && _coverExtent > 0) {
+                final target = (index * _coverExtent - 48)
+                    .clamp(0.0, _coverScroll.position.maxScrollExtent);
+                _coverScroll.animateTo(target,
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut);
+              }
+            },
             borderRadius: BorderRadius.circular(16),
             onTap: () {
               if (selected) {
                 _play(g);
               } else {
                 setState(() => _selectedId = g.id);
+                _focusForGame(g.id).requestFocus();
               }
             },
             onLongPress: () => _options(g),
