@@ -4,21 +4,33 @@ import 'package:sqflite/sqflite.dart';
 import '../data/game.dart';
 import '../data/library_db.dart';
 
-/// Pastas do banco de miniaturas do Libretro (thumbnails.libretro.com).
-/// Arcade fica de fora: os nomes lá são diferentes dos nomes dos arquivos.
-const _folders = <String, String>{
-  'nes': 'Nintendo - Nintendo Entertainment System',
-  'snes': 'Nintendo - Super Nintendo Entertainment System',
-  'gb': 'Nintendo - Game Boy',
-  'gbc': 'Nintendo - Game Boy Color',
-  'gba': 'Nintendo - Game Boy Advance',
-  'nds': 'Nintendo - Nintendo DS',
-  'n64': 'Nintendo - Nintendo 64',
-  'md': 'Sega - Mega Drive - Genesis',
-  'sms': 'Sega - Master System - Mark III',
-  'ps1': 'Sony - PlayStation',
-  'psp': 'Sony - PlayStation Portable',
+/// Repositórios de miniaturas do Libretro, um por console
+/// (github.com/libretro-thumbnails). Arcade fica de fora: os nomes são diferentes.
+const _repos = <String, String>{
+  'nes': 'Nintendo_-_Nintendo_Entertainment_System',
+  'snes': 'Nintendo_-_Super_Nintendo_Entertainment_System',
+  'gb': 'Nintendo_-_Game_Boy',
+  'gbc': 'Nintendo_-_Game_Boy_Color',
+  'gba': 'Nintendo_-_Game_Boy_Advance',
+  'nds': 'Nintendo_-_Nintendo_DS',
+  'n64': 'Nintendo_-_Nintendo_64',
+  'md': 'Sega_-_Mega_Drive_-_Genesis',
+  'sms': 'Sega_-_Master_System_-_Mark_III',
+  'ps1': 'Sony_-_PlayStation',
+  'psp': 'Sony_-_PlayStation_Portable',
 };
+
+/// Resumo da busca, para mostrar na tela.
+class CoverReport {
+  int tried = 0, found = 0, missing = 0, failed = 0;
+  String? firstError;
+
+  String get text {
+    final b = StringBuffer('Capas: $found baixadas, $missing não encontradas, $failed com erro.');
+    if (firstError != null) b.write('\nPrimeiro erro: $firstError');
+    return b.toString();
+  }
+}
 
 class CoverService {
   final LibraryDb lib;
@@ -35,52 +47,76 @@ class CoverService {
   static String _safe(String n) => n.replaceAll(RegExp(r'[&*/:`<>?\\|"]'), '_');
 
   /// Busca a capa de todos os jogos que ainda não foram tentados.
-  /// Chama [onProgress] de tempos em tempos para a tela se atualizar.
-  Future<void> fetchAll({required void Function() onProgress}) async {
+  Future<CoverReport> fetchAll({required void Function() onProgress}) async {
+    final report = CoverReport();
     final dir = await _dir();
     final pending = await lib.pendingCovers();
-    var found = 0;
     for (final g in pending) {
-      final ok = await _fetchOne(g, dir);
-      if (ok) {
-        found++;
-        if (found % 8 == 0) onProgress();
-      }
+      await _fetchOne(g, dir, report);
+      if (report.found > 0 && report.found % 8 == 0) onProgress();
     }
     onProgress();
+    return report;
   }
 
-  /// Retorna true se baixou uma capa nova.
-  Future<bool> _fetchOne(Game g, Directory dir) async {
-    final folder = _folders[g.system];
-    if (folder == null) {
+  Future<void> _fetchOne(Game g, Directory dir, CoverReport report) async {
+    final repo = _repos[g.system];
+    if (repo == null) {
       await lib.setCover(g.id, '');
-      return false;
+      return;
     }
+    report.tried++;
     final name = _safe(p.basenameWithoutExtension(g.path));
-    final uri = Uri(
-        scheme: 'https',
-        host: 'thumbnails.libretro.com',
-        pathSegments: [folder, 'Named_Boxarts', '$name.png']);
+    final file = File(p.join(dir.path, '${g.id}.png'));
+
+    final urls = <Uri>[
+      Uri(
+          scheme: 'https',
+          host: 'raw.githubusercontent.com',
+          pathSegments: ['libretro-thumbnails', repo, 'master', 'Named_Boxarts', '$name.png']),
+      Uri(
+          scheme: 'https',
+          host: 'thumbnails.libretro.com',
+          pathSegments: [repo.replaceAll('_', ' '), 'Named_Boxarts', '$name.png']),
+    ];
+
+    var allMissing = true;
+    for (final u in urls) {
+      try {
+        final status = await _download(u, file);
+        if (status == 200 && await file.length() > 0) {
+          await lib.setCover(g.id, file.path);
+          report.found++;
+          return;
+        }
+        if (status != 404) {
+          allMissing = false;
+          report.firstError ??= 'resposta $status em ${u.host}';
+        }
+      } catch (e) {
+        allMissing = false;
+        report.firstError ??= '${u.host}: $e';
+      }
+    }
+    if (allMissing) {
+      await lib.setCover(g.id, ''); // não existe no banco: não tenta de novo sozinho
+      report.missing++;
+    } else {
+      report.failed++; // erro de rede: continua pendente e tenta na próxima vez
+    }
+  }
+
+  Future<int> _download(Uri uri, File dest) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final req = await client.getUrl(uri);
       final res = await req.close().timeout(const Duration(seconds: 20));
-      if (res.statusCode == 404) {
-        await res.drain();
-        await lib.setCover(g.id, '');
-        return false;
-      }
       if (res.statusCode != 200) {
         await res.drain();
-        return false;
+        return res.statusCode;
       }
-      final file = File(p.join(dir.path, '${g.id}.png'));
-      await res.pipe(file.openWrite());
-      await lib.setCover(g.id, file.path);
-      return true;
-    } catch (_) {
-      return false; // sem internet: continua pendente e tenta de novo depois
+      await res.pipe(dest.openWrite());
+      return 200;
     } finally {
       client.close();
     }
