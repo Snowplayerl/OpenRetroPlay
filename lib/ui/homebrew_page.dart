@@ -276,7 +276,7 @@ class _HomebrewPageState extends State<HomebrewPage> {
             padding: const EdgeInsets.all(16),
             child: Text(
               'O catalogo.json foi encontrado, mas nenhum jogo dele '
-              'pôde entrar (confira nome, console válido e autor '
+              'pôde entrar (confira nome, console, autor e licença '
               'de cada jogo).',
               style: const TextStyle(height: 1.4),
             ),
@@ -290,7 +290,7 @@ class _HomebrewPageState extends State<HomebrewPage> {
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
             '${ext.skipped} jogo(s) do catalogo.json foram ignorados '
-            'por faltar nome, console válido ou autor.',
+            'por faltar nome, console válido, autor ou licença.',
             style: const TextStyle(color: Colors.white60),
           ),
         ),
@@ -335,14 +335,14 @@ class _HomebrewPageState extends State<HomebrewPage> {
                 icon: const Icon(Icons.open_in_new, size: 16),
                 label: const Text('Página do autor'),
               ),
-            if (g.license.isNotEmpty && g.licenseUrl.isNotEmpty)
+            if (g.licenseUrl.isNotEmpty)
               TextButton.icon(
                 onPressed: () => launchUrl(Uri.parse(g.licenseUrl),
                     mode: LaunchMode.externalApplication),
                 icon: const Icon(Icons.verified, size: 16),
                 label: Text('Licença: ${g.license}'),
               )
-            else if (g.license.isNotEmpty)
+            else
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text('Licença: ${g.license}',
