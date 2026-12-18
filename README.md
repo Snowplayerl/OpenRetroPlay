@@ -3,19 +3,16 @@
 A free, open-source retro game launcher for Android. No ads, no subscriptions, no locked features.
 It does not include ROMs, BIOS files or emulator cores. Emulation is handled by **RetroArch** (a separate app), which this project launches with the right core and ROM.
 
-## Current status (v0.1, NOT YET COMPILED)
-Implemented: library by console, search, favorites (long press), recents, folder scanning, launching RetroArch.
-**Not implemented yet:** online covers and metadata, homebrew gallery, custom button mapping, automatic RetroArch installation (for now it only opens the download page), dedicated TV mode, Windows version.
-This code has not been compiled or tested on a device yet. The tests in `test/` exist but have not been run.
+## Current status (v0.1)
+Implemented: library by console, search, favorites, recents, folder scanning, launching RetroArch, automatic covers (libretro-thumbnails) with a manual cover option, console-style wide-screen layout with gamepad navigation, blurred cover background, automatic `OpenRetroPlay/ROMs` folder with per-console subfolders, RetroArch detection, in-app RetroArch installation from the official Libretro buildbot, and a cores guide.
+Not implemented yet: homebrew gallery, custom button mapping, dedicated TV mode, Windows version.
 
 ## Building the APK
 1. Go to the **Actions** tab on GitHub, open the **Build** workflow and tap **Run workflow**.
 2. When it finishes, the APK is available under *Artifacts*.
 
 ## Usage
-Install RetroArch, download the cores you need inside it, open this app and choose your ROM folder.
+Open the app and allow file access so it can create the `OpenRetroPlay/ROMs` folder (one subfolder per console). Put your own game files there, install RetroArch from inside the app if needed, download the cores you need inside RetroArch (see the in-app cores guide), and play.
 
 ## License
 GPL-3.0-or-later. See THIRD_PARTY.md.
-
-Note: the internal app name is still "Fliperama Livre" (provisional).

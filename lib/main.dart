@@ -14,14 +14,14 @@ Future<void> main() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
   }
-  runApp(const FliperamaApp());
+  runApp(const OpenRetroPlayApp());
 }
 
-class FliperamaApp extends StatelessWidget {
-  const FliperamaApp({super.key});
+class OpenRetroPlayApp extends StatelessWidget {
+  const OpenRetroPlayApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Fliperama Livre',
+        title: 'OpenRetroPlay',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           brightness: Brightness.dark,

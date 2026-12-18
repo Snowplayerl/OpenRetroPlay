@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -220,7 +221,7 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('FLIPERAMA LIVRE'),
+        title: const Text('OpenRetroPlay'),
         actions: [IconButton(icon: const Icon(Icons.folder_open), tooltip: 'Adicionar pasta de ROMs', onPressed: _pickFolder)],
       ),
       // Tela larga (horizontal/TV Box): layout estilo console.
@@ -342,7 +343,62 @@ class _LibraryPageState extends State<LibraryPage> {
         ]),
       );
 
-  Widget _wideLayout() => AnimatedContainer(
+  Game? get _selectedGame {
+    for (final g in _games) {
+      if (g.id == _selectedId) return g;
+    }
+    return null;
+  }
+
+  /// Fundo do layout largo: capa do jogo em destaque ampliada e
+  /// desfocada, com camada escura por cima e transição suave ao
+  /// trocar de jogo. Sem capa, gradiente da cor do console.
+  Widget _wideBackground() {
+    final g = _selectedGame;
+    final Widget layer;
+    if (g != null && g.hasCover) {
+      layer = Stack(
+        key: ValueKey('bg-${g.id}-${g.cover}'),
+        fit: StackFit.expand,
+        children: [
+          ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+            child: Image.file(
+              File(g.cover!),
+              fit: BoxFit.cover,
+              // Amplia um pouco para o desfoque não mostrar bordas.
+              scale: 0.85,
+              errorBuilder: (_, __, ___) => _gradientBg(),
+            ),
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0x990D0B16), Color(0xE60D0B16)],
+              ),
+            ),
+          ),
+        ],
+      );
+    } else {
+      layer = KeyedSubtree(
+        key: ValueKey('bg-grad-$_bgColor'),
+        child: _gradientBg(),
+      );
+    }
+    return Positioned.fill(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 500),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        child: layer,
+      ),
+    );
+  }
+
+  Widget _gradientBg() => AnimatedContainer(
         duration: const Duration(milliseconds: 450),
         curve: Curves.easeOut,
         decoration: BoxDecoration(
@@ -356,7 +412,11 @@ class _LibraryPageState extends State<LibraryPage> {
             ],
           ),
         ),
-        child: Column(children: [
+      );
+
+  Widget _wideLayout() => Stack(children: [
+        _wideBackground(),
+        Column(children: [
         Row(children: [
           Expanded(child: _consoleRow()),
           SizedBox(
@@ -374,7 +434,7 @@ class _LibraryPageState extends State<LibraryPage> {
         Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
         _actionBar(),
         ]),
-      );
+      ]);
 
   /// Capas grandes lado a lado; a selecionada fica maior e com borda.
   Widget _coverRow() => LayoutBuilder(builder: (context, c) {
