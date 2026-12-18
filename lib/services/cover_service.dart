@@ -47,25 +47,44 @@ class CoverService {
   static String _safe(String n) => n.replaceAll(RegExp(r'[&*/:`<>?\\|"]'), '_');
 
   /// Busca a capa de todos os jogos que ainda não foram tentados.
+  /// Erro temporário de rede (ex.: DNS na primeira abertura) é
+  /// retentado na mesma sessão, com espera crescente, em vez de
+  /// só tentar de novo ao reiniciar o app.
   Future<CoverReport> fetchAll({required void Function() onProgress}) async {
     final report = CoverReport();
     final dir = await _dir();
-    final pending = await lib.pendingCovers();
-    for (final g in pending) {
-      await _fetchOne(g, dir, report);
-      if (report.found > 0 && report.found % 8 == 0) onProgress();
+    var pending = await lib.pendingCovers();
+    report.tried = pending.length;
+    const waits = [Duration.zero, Duration(seconds: 3), Duration(seconds: 8)];
+    for (var attempt = 0; attempt < waits.length && pending.isNotEmpty; attempt++) {
+      if (waits[attempt] > Duration.zero) await Future.delayed(waits[attempt]);
+      final retry = <Game>[];
+      for (final g in pending) {
+        final outcome = await _fetchOne(g, dir, report);
+        if (outcome == 'found') {
+          report.found++;
+          if (report.found % 8 == 0) onProgress();
+        } else if (outcome == 'missing') {
+          report.missing++;
+        } else if (outcome == 'failed') {
+          retry.add(g);
+        }
+      }
+      pending = retry;
+      onProgress();
     }
+    report.failed = pending.length;
+    if (report.failed == 0) report.firstError = null;
     onProgress();
     return report;
   }
 
-  Future<void> _fetchOne(Game g, Directory dir, CoverReport report) async {
+  Future<String> _fetchOne(Game g, Directory dir, CoverReport report) async {
     final repo = _repos[g.system];
     if (repo == null) {
       await lib.setCover(g.id, '');
-      return;
+      return 'skip';
     }
-    report.tried++;
     final name = _safe(p.basenameWithoutExtension(g.path));
     final file = File(p.join(dir.path, '${g.id}.png'));
 
@@ -86,8 +105,7 @@ class CoverService {
         final status = await _download(u, file);
         if (status == 200 && await file.length() > 0) {
           await lib.setCover(g.id, file.path);
-          report.found++;
-          return;
+          return 'found';
         }
         if (status != 404) {
           allMissing = false;
@@ -100,10 +118,11 @@ class CoverService {
     }
     if (allMissing) {
       await lib.setCover(g.id, ''); // não existe no banco: não tenta de novo sozinho
-      report.missing++;
-    } else {
-      report.failed++; // erro de rede: continua pendente e tenta na próxima vez
+      return 'missing';
     }
+    // Erro de rede: continua pendente (cover null) e é retentado
+    // na mesma sessão pelo fetchAll; nunca vira "não encontrada".
+    return 'failed';
   }
 
   Future<int> _download(Uri uri, File dest) async {
