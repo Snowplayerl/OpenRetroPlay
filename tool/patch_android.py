@@ -139,7 +139,13 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.os.BatteryManager
 import android.os.Build
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import kotlin.math.PI
+import kotlin.math.sin
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -148,6 +154,77 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {{
+    @Volatile private var ambientRunning = false
+    private var ambientThread: Thread? = null
+
+    // Musica ambiente propria do app: acorde suave gerado por
+    // sintese (nenhuma musica de jogo/marca), volume bem baixo.
+    private fun startAmbient() {{
+        if (ambientRunning) return
+        ambientRunning = true
+        ambientThread = Thread {{
+            val rate = 22050
+            val seconds = 16
+            val total = rate * seconds
+            val buffer = ShortArray(total)
+            // Progressao calma Am - F - C - G (frequencias em Hz).
+            val chords = arrayOf(
+                doubleArrayOf(220.0, 261.63, 329.63),
+                doubleArrayOf(174.61, 220.0, 261.63),
+                doubleArrayOf(261.63, 329.63, 392.0),
+                doubleArrayOf(196.0, 246.94, 293.66)
+            )
+            for (i in 0 until total) {{
+                val t = i.toDouble() / rate
+                val chord = chords[((t / 4).toInt()) % chords.size]
+                val local = (t % 4.0) / 4.0
+                val env = sin(PI * local) // sobe e desce suave
+                var v = 0.0
+                for (f in chord) v += sin(2 * PI * f * t)
+                v = v / chord.size * env * 0.10
+                buffer[i] = (v * Short.MAX_VALUE).toInt().toShort()
+            }}
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(buffer.size * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            try {{
+                track.play()
+                while (ambientRunning) {{
+                    var off = 0
+                    while (ambientRunning && off < buffer.size) {{
+                        val n = track.write(buffer, off, buffer.size - off)
+                        if (n <= 0) break
+                        off += n
+                    }}
+                }}
+            }} catch (e: Exception) {{
+            }} finally {{
+                try {{ track.stop() }} catch (e: Exception) {{}}
+                track.release()
+            }}
+        }}
+        ambientThread?.isDaemon = true
+        ambientThread?.start()
+    }}
+
+    private fun stopAmbient() {{
+        ambientRunning = false
+    }}
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "openretroplay/native")
@@ -225,6 +302,20 @@ class MainActivity : FlutterActivity() {{
                                     controller?.show(WindowInsets.Type.systemBars())
                                 }}
                             }}
+                            result.success(true)
+                        }}
+                        "battery" -> {{
+                            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                            val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                            val charging = bm.isCharging
+                            result.success(mapOf("level" to level, "charging" to charging))
+                        }}
+                        "startAmbient" -> {{
+                            startAmbient()
+                            result.success(true)
+                        }}
+                        "stopAmbient" -> {{
+                            stopAmbient()
                             result.success(true)
                         }}
                         else -> result.notImplemented()

@@ -251,6 +251,22 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
               ]),
             ),
+            const ListTile(title: Text('Layout da biblioteca')),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'large', icon: Icon(Icons.grid_view), label: Text('Capas grandes')),
+                  ButtonSegment(value: 'compact', icon: Icon(Icons.apps), label: Text('Compacta')),
+                  ButtonSegment(value: 'list', icon: Icon(Icons.list), label: Text('Lista')),
+                ],
+                selected: {appSettings.layout},
+                onSelectionChanged: (s) {
+                  appSettings.layout = s.first;
+                  appSettings.save();
+                },
+              ),
+            ),
             ListTile(
               title: const Text('Tamanho das capas'),
               subtitle: Slider(
@@ -268,6 +284,12 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text('Clique suave ao navegar e confirmar'),
               value: appSettings.sounds,
               onChanged: (v) { appSettings.sounds = v; appSettings.save(); },
+            ),
+            SwitchListTile(
+              title: const Text('Música ambiente do menu'),
+              subtitle: const Text('Som suave gerado pelo próprio app, baixinho. Para ao jogar ou sair do app.'),
+              value: appSettings.ambientMusic,
+              onChanged: (v) { appSettings.ambientMusic = v; appSettings.save(); },
             ),
             SwitchListTile(
               title: const Text('Modo console'),

@@ -14,6 +14,8 @@ class AppSettings extends ChangeNotifier {
   bool sounds = true;
   bool consoleMode = false;
   String sort = 'name'; // name | system | recent | playtime
+  String layout = 'large'; // large | compact | list
+  bool ambientMusic = true;
 
   static const accents = <(String, int)>[
     ('Rosa neon', 0xFFFF3D7F),
@@ -43,6 +45,8 @@ class AppSettings extends ChangeNotifier {
       // 'tvMode' é a chave antiga do modo console.
       consoleMode = (m['consoleMode'] ?? m['tvMode']) == true;
       sort = m['sort'] as String? ?? 'name';
+      layout = m['layout'] as String? ?? 'large';
+      ambientMusic = m['ambientMusic'] != false;
     } catch (_) {}
   }
 
@@ -58,6 +62,8 @@ class AppSettings extends ChangeNotifier {
         'consoleMode': consoleMode,
         'tvMode': consoleMode,
         'sort': sort,
+        'layout': layout,
+        'ambientMusic': ambientMusic,
       }));
     } catch (_) {}
   }

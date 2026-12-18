@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -12,8 +14,10 @@ import '../services/launcher.dart';
 import '../services/retroarch_service.dart';
 import '../services/rom_folder.dart';
 import '../services/app_settings.dart';
+import '../services/device_service.dart';
 import 'cores_page.dart';
 import 'gamepad_keyboard.dart';
+import 'homebrew_page.dart';
 import 'settings_page.dart';
 
 class LibraryPage extends StatefulWidget {
@@ -22,7 +26,7 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
+class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   LibraryDb? _db;
   CoverService? _covers;
   List<Game> _games = [];
@@ -62,6 +66,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   /// foco se perdia entre as fileiras e descer não voltava).
   /// true = seleção nos consoles; false = seleção nos jogos.
   bool _consoleRow = false;
+  bool _searchRow = false;
+  bool? _lastWide;
+  int _gridCols = 2;
+  final _searchFocus = FocusNode(debugLabel: 'search');
+  final _searchController = TextEditingController();
+  late final AnimationController _coverZoom;
   DateTime? _lastRepeat;
   bool _initialFocusDone = false;
   double _coverExtent = 0;
@@ -88,6 +98,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     }
     _coverScroll.dispose();
     _chipScroll.dispose();
+    _searchFocus.dispose();
+    _searchController.dispose();
+    _coverZoom.dispose();
+    DeviceService.stopAmbient();
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     super.dispose();
   }
@@ -98,6 +112,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     appSettings.addListener(_onSettingsChanged);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
+    _coverZoom = AnimationController(
+        vsync: this, duration: const Duration(seconds: 5))
+      ..repeat(reverse: true);
+    _syncAmbient();
     _detectTv();
     _checkRetroArch();
     LibraryDb.open().then((d) async {
@@ -112,7 +130,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Voltou das configurações/instalador/RetroArch: confere de novo.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      DeviceService.stopAmbient();
+    }
     if (state == AppLifecycleState.resumed) {
+      _syncAmbient();
       // Soma o tempo jogado (estimativa: abrir até voltar).
       if (_playingGame != null && _playingSince != null && _db != null) {
         final secs = DateTime.now().difference(_playingSince!).inSeconds;
@@ -156,7 +180,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  void _syncAmbient() {
+    if (appSettings.ambientMusic && _playingGame == null) {
+      DeviceService.startAmbient();
+    } else {
+      DeviceService.stopAmbient();
+    }
+  }
+
   void _onSettingsChanged() {
+    _syncAmbient();
     _applyImmersive();
     if (mounted) setState(() {});
     if (_db != null) _reload();
@@ -189,11 +222,99 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     ).then((_) => _reload());
   }
 
+  void _openHomebrew() {
+    if (_db == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HomebrewPage(
+          db: _db!,
+          romFolder: _romFolder?.path ?? RomFolder.defaultPath,
+        ),
+      ),
+    ).then((_) { _reload(); _fetchCovers(); });
+  }
+
   Future<void> _openGamepadSearch() async {
     final text = await showGamepadKeyboard(context, _query);
     if (text == null) return;
     _query = text;
     _reload();
+  }
+
+  void _cycleLayout() {
+    const order = ['large', 'compact', 'list'];
+    final i = order.indexOf(appSettings.layout);
+    appSettings.layout = order[(i + 1) % order.length];
+    appSettings.save();
+    _msg(switch (appSettings.layout) {
+      'compact' => 'Layout: grade compacta',
+      'list' => 'Layout: lista',
+      _ => 'Layout: capas grandes',
+    });
+  }
+
+  /// Surpreenda-me: sorteia um jogo da biblioteca local, destaca
+  /// ele e oferece jogar (ou sortear outro).
+  Future<void> _randomGame() async {
+    if (_db == null) return;
+    final all = await _db!.all();
+    if (!mounted) return;
+    if (all.isEmpty) {
+      _msg('Nenhum jogo na biblioteca ainda.');
+      return;
+    }
+    final g = all[math.Random().nextInt(all.length)];
+    _mode = 'all';
+    _system = null;
+    _query = '';
+    _searchController.clear();
+    await _reload();
+    if (!mounted) return;
+    final index = _games.indexWhere((x) => x.id == g.id);
+    setState(() {
+      _selectedId = g.id;
+      _consoleRow = false;
+      _searchRow = false;
+    });
+    if (index >= 0) _scrollGameTo(index);
+    _syncFocus();
+    final sys = systems.firstWhere((x) => x.id == g.system);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('🎲 Surpreenda-me'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(
+            width: 150,
+            height: 208,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: _coverArt(g, sys, showTitle: true),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(g.title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          Text(sys.name, style: const TextStyle(color: Colors.white60)),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Fechar')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'again'),
+              child: const Text('Sortear outro')),
+          FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'play'),
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Jogar')),
+        ],
+      ),
+    );
+    if (action == 'play') _play(g);
+    if (action == 'again') _randomGame();
   }
 
   void _openSortMenu() {
@@ -524,6 +645,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       return;
     }
     appSettings.confirm();
+    DeviceService.stopAmbient();
     final err = await Launcher.launch(g);
     if (err != null) { _msg(err); return; }
     _playingGame = g;
@@ -708,6 +830,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     // nos consoles, e descer/B volta assim que houver jogo.
     setState(() {
       _focusedChip = i;
+      _searchRow = false;
       _consoleRow = _games.isEmpty;
     });
     _syncFocus();
@@ -721,7 +844,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       child: Focus(
         onFocusChange: (has) {
           if (has && (_focusedChip != i || !_consoleRow)) {
-            setState(() { _focusedChip = i; _consoleRow = true; });
+            setState(() { _focusedChip = i; _consoleRow = true; _searchRow = false; });
           }
         },
         child: ChoiceChip(
@@ -784,7 +907,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             if (!has) return;
             if (_focusedChip != i || !_consoleRow) {
               appSettings.click();
-              setState(() { _focusedChip = i; _consoleRow = true; });
+              setState(() { _focusedChip = i; _consoleRow = true; _searchRow = false; });
             }
             _scrollChipTo(i);
           },
@@ -863,6 +986,27 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         title: const Text('OpenRetroPlay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
         actions: [
           IconButton(
+            icon: const Icon(Icons.sports_esports, size: 28),
+            tooltip: 'Jogos homebrew grátis',
+            onPressed: _openHomebrew,
+          ),
+          IconButton(
+            icon: const Icon(Icons.casino, size: 28),
+            tooltip: 'Surpreenda-me (jogo aleatório)',
+            onPressed: _randomGame,
+          ),
+          IconButton(
+            icon: Icon(
+                appSettings.layout == 'list'
+                    ? Icons.list
+                    : appSettings.layout == 'compact'
+                        ? Icons.apps
+                        : Icons.grid_view,
+                size: 28),
+            tooltip: 'Layout: capas grandes / compacta / lista',
+            onPressed: _cycleLayout,
+          ),
+          IconButton(
             icon: const Icon(Icons.settings, size: 28),
             tooltip: 'Configurações',
             onPressed: _openSettings,
@@ -875,12 +1019,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               if (v == 'cores') _openCoresGuide();
               if (v == 'sort') _openSortMenu();
               if (v == 'folder') _pickFolder();
+              if (v == 'random') _randomGame();
+              if (v == 'layout') _cycleLayout();
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'refresh', child: Text('Atualizar biblioteca')),
               PopupMenuItem(value: 'cores', child: Text('Guia de núcleos')),
               PopupMenuItem(value: 'sort', child: Text('Ordenar')),
               PopupMenuItem(value: 'folder', child: Text('Trocar pasta de ROMs')),
+              PopupMenuItem(value: 'random', child: Text('Surpreenda-me 🎲')),
+              PopupMenuItem(value: 'layout', child: Text('Trocar layout')),
             ],
           ),
         ],
@@ -890,6 +1038,24 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       body: LayoutBuilder(builder: (context, c) {
         final wide = _consoleMode ||
             (c.maxWidth > c.maxHeight && c.maxWidth >= 600);
+        if (_lastWide != null && _lastWide != wide) {
+          // Girou a tela: mantém a fileira atual (busca/consoles/
+          // jogos) e realinha o foco real com o estado, para
+          // descer/subir funcionar logo depois de girar.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (!_searchRow && _searchFocus.hasFocus) {
+              _searchFocus.unfocus();
+            }
+            _syncFocus();
+            final sel = _games.indexWhere((g) => g.id == _selectedId);
+            if (sel >= 0 && !_consoleRow && !_searchRow) {
+              _scrollGameTo(sel);
+            }
+            if (_consoleRow) _scrollChipTo(_focusedChip ?? 0);
+          });
+        }
+        _lastWide = wide;
         _isWide = wide;
         // Teclas do controle são ouvidas via HardwareKeyboard (sem um
         // Focus cobrindo a tela inteira, que desenhava a borda verde
@@ -912,8 +1078,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   }
 
   void _scrollGameTo(int index) {
-    if (!_coverScroll.hasClients || _coverExtent <= 0) return;
-    final target = (index * _coverExtent - 48)
+    if (!_coverScroll.hasClients) return;
+    // Na grade em pé quem rola é o foco; aqui só fileira/lista.
+    if (!_isWide && appSettings.layout != 'list') return;
+    final extent = appSettings.layout == 'list' ? 84.0 : _coverExtent;
+    if (extent <= 0) return;
+    final target = (index * extent - 48)
         .clamp(0.0, _coverScroll.position.maxScrollExtent)
         .toDouble();
     _coverScroll.animateTo(target,
@@ -925,7 +1095,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   void _syncFocus() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_consoleRow) {
+      if (_searchRow) {
+        _searchFocus.requestFocus();
+      } else if (_consoleRow) {
         _focusForChip(_focusedChip ?? 0).requestFocus();
       } else if (_selectedId != null) {
         _focusForGame(_selectedId!).requestFocus();
@@ -933,9 +1105,19 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
     });
   }
 
+  void _goSearch() {
+    setState(() {
+      _searchRow = true;
+      _consoleRow = false;
+    });
+    _searchFocus.requestFocus();
+  }
+
   void _goConsoles() {
     final active = _filters.indexWhere((f) => f.$2);
+    if (_searchFocus.hasFocus) _searchFocus.unfocus();
     setState(() {
+      _searchRow = false;
       _consoleRow = true;
       _focusedChip ??= active < 0 ? 0 : active;
     });
@@ -946,7 +1128,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   void _goGames() {
     if (_games.isEmpty) return; // catálogo vazio: fica nos consoles
     final sel = _games.indexWhere((g) => g.id == _selectedId);
+    if (_searchFocus.hasFocus) _searchFocus.unfocus();
     setState(() {
+      _searchRow = false;
       _consoleRow = false;
       _selectedId = _games[sel < 0 ? 0 : sel].id;
     });
@@ -980,37 +1164,51 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   bool _onHardwareKey(KeyEvent e) {
     if (!mounted) return false;
-    // Outra tela por cima (configurações, diálogo):
-    // não navega na biblioteca escondida atrás dela.
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return false;
     final k = e.logicalKey;
     final isDown = e is KeyDownEvent;
     final isRepeat = e is KeyRepeatEvent;
     if (!isDown && !isRepeat) return false;
-
-    // Digitando na busca: deixa o teclado em paz (Esc/B sai do campo).
-    final focusCtx = FocusManager.instance.primaryFocus?.context;
-    final editing = focusCtx != null &&
-        focusCtx.findAncestorWidgetOfExactType<EditableText>() != null;
-    if (editing) {
-      if (isDown &&
-          (k == LogicalKeyboardKey.escape ||
-              k == LogicalKeyboardKey.goBack)) {
-        FocusManager.instance.primaryFocus?.unfocus();
-        _syncFocus();
-        return true;
-      }
-      return false;
-    }
-
     final isArrow = k == LogicalKeyboardKey.arrowLeft ||
         k == LogicalKeyboardKey.arrowRight ||
         k == LogicalKeyboardKey.arrowUp ||
         k == LogicalKeyboardKey.arrowDown;
-    // Segurar a seta/analógico repete: anda de novo, com freio.
+    final isBack = k == LogicalKeyboardKey.gameButtonB ||
+        k == LogicalKeyboardKey.escape ||
+        k == LogicalKeyboardKey.goBack;
+
+    // Na barra de pesquisa (editando): descer sai pra consoles,
+    // B/Esc sai da busca, Enter confirma e vai pros jogos.
+    // Antes as setas ficavam presas no campo e o controle não
+    // conseguia sair da busca.
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    final editing = _searchRow ||
+        (focusCtx != null &&
+            focusCtx.findAncestorWidgetOfExactType<EditableText>() != null);
+    if (editing) {
+      if (k == LogicalKeyboardKey.arrowDown) {
+        _goConsoles();
+        return true;
+      }
+      if (k == LogicalKeyboardKey.arrowUp) {
+        return true; // topo da tela: fica na busca
+      }
+      if (isDown && isBack) {
+        _goConsoles();
+        return true;
+      }
+      if (isDown &&
+          (k == LogicalKeyboardKey.enter ||
+              k == LogicalKeyboardKey.gameButtonA)) {
+        _goGames();
+        return true;
+      }
+      return false; // digitar continua normal
+    }
+
     if (isRepeat) {
-      if (!_isWide || !isArrow) return false;
+      if (!isArrow) return false;
       final now = DateTime.now();
       if (_lastRepeat != null &&
           now.difference(_lastRepeat!).inMilliseconds < 110) {
@@ -1019,28 +1217,44 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       _lastRepeat = now;
     }
 
-    if (_isWide && isArrow) {
-      if (k == LogicalKeyboardKey.arrowUp) {
-        if (!_consoleRow) _goConsoles();
-      } else if (k == LogicalKeyboardKey.arrowDown) {
-        if (_consoleRow) _goGames();
-      } else {
-        final delta = k == LogicalKeyboardKey.arrowRight ? 1 : -1;
-        if (_consoleRow) {
-          _moveChip(delta);
+    if (isArrow) {
+      if (_consoleRow) {
+        if (k == LogicalKeyboardKey.arrowDown) {
+          _goGames();
+        } else if (k == LogicalKeyboardKey.arrowUp) {
+          _goSearch();
         } else {
-          _moveGame(delta);
+          _moveChip(k == LogicalKeyboardKey.arrowRight ? 1 : -1);
+        }
+      } else {
+        // Fileira/grade/lista de jogos.
+        final cols = _isWide || appSettings.layout == 'list' ? 1 : _gridCols;
+        if (k == LogicalKeyboardKey.arrowLeft) {
+          _moveGame(-1);
+        } else if (k == LogicalKeyboardKey.arrowRight) {
+          _moveGame(1);
+        } else if (k == LogicalKeyboardKey.arrowDown) {
+          if (_isWide) {
+            // Deitado é uma fileira só: descer não faz nada.
+          } else {
+            _moveGame(cols);
+          }
+        } else if (k == LogicalKeyboardKey.arrowUp) {
+          final cur = _games.indexWhere((g) => g.id == _selectedId);
+          if (_isWide || cur < cols) {
+            _goConsoles();
+          } else {
+            _moveGame(-cols);
+          }
         }
       }
       return true;
     }
     if (!isDown) return false;
 
-    // Botão A (ou Enter/Select do D-pad): confirma a seleção.
     if (k == LogicalKeyboardKey.gameButtonA ||
         k == LogicalKeyboardKey.enter ||
         k == LogicalKeyboardKey.select) {
-      if (!_isWide) return false;
       if (_consoleRow) {
         _applyFilter(_focusedChip ?? 0);
       } else {
@@ -1049,9 +1263,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       return true;
     }
-    if (_isWide &&
-        (k == LogicalKeyboardKey.gameButtonX ||
-            k == LogicalKeyboardKey.gameButtonY)) {
+    if (k == LogicalKeyboardKey.gameButtonX ||
+        k == LogicalKeyboardKey.gameButtonY) {
       final g = _selectedGame;
       if (g != null && !_consoleRow) {
         if (k == LogicalKeyboardKey.gameButtonX) {
@@ -1062,48 +1275,79 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
       }
       return true;
     }
-    // Options/Menu do controle: abre as configurações, de onde
-    // liga/desliga o modo console. (Start e tecla Menu também,
-    // porque cada controle manda um código diferente.)
+    if (k == LogicalKeyboardKey.keyR) {
+      _randomGame();
+      return true;
+    }
     if (k == LogicalKeyboardKey.gameButtonStart ||
         k == LogicalKeyboardKey.contextMenu ||
         k == LogicalKeyboardKey.gameButtonMode) {
       _openSettings();
       return true;
     }
-    // B / Esc / voltar: alterna entre consoles e jogos. O modo
-    // console liga/desliga só nas configurações (Options).
-    if (k == LogicalKeyboardKey.gameButtonB ||
-        k == LogicalKeyboardKey.escape ||
-        k == LogicalKeyboardKey.goBack) {
-      if (_isWide && _consoleRow) {
+    if (isBack) {
+      if (_consoleRow) {
         _goGames();
-        return true;
-      }
-      if (_isWide && !_consoleRow) {
+      } else {
         _goConsoles();
-        return true;
       }
-      return false;
+      return true;
     }
     return false;
   }
 
+  Widget _searchField({bool dense = false}) => TextField(
+        controller: _searchController,
+        focusNode: _searchFocus,
+        style: TextStyle(fontSize: dense ? 15 : 17),
+        decoration: InputDecoration(
+          hintText: 'Buscar jogos…',
+          prefixIcon: Icon(Icons.search, size: dense ? 22 : 26),
+          isDense: dense,
+          contentPadding:
+              dense ? null : const EdgeInsets.symmetric(vertical: 14),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(
+                color: _searchRow ? const Color(0xFF35E0C2) : Colors.white24,
+                width: _searchRow ? 2 : 1),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(
+                color: _searchRow ? const Color(0xFF35E0C2) : Colors.white24,
+                width: _searchRow ? 2 : 1),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide:
+                const BorderSide(color: Color(0xFF35E0C2), width: 2),
+          ),
+        ),
+        onTap: () => setState(() {
+          _searchRow = true;
+          _consoleRow = false;
+        }),
+        onChanged: (v) { _query = v.trim(); _reload(); },
+        onSubmitted: (_) => _goGames(),
+      );
+
   Widget _portraitLayout() => Column(children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: TextField(
-            style: const TextStyle(fontSize: 17),
-            decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search, size: 26), contentPadding: EdgeInsets.symmetric(vertical: 14)),
-            onChanged: (v) { _query = v.trim(); _reload(); },
-          ),
+          child: _searchField(),
         ),
         _consoleChipsRow(),
         _retroarchBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
           _continueRow(),
-        Expanded(child: _games.isEmpty ? _empty() : _grid()),
+        Expanded(
+            child: _games.isEmpty
+                ? _empty()
+                : appSettings.layout == 'list'
+                    ? _gameList()
+                    : _grid()),
       ]);
 
   /// Cor de fundo derivada do console do jogo selecionado.
@@ -1150,6 +1394,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           _hint('X', 'Opções'),
           _hint('Y', 'Favoritar'),
           _hint('⌨', 'Buscar'),
+          _hint('R', 'Surpreenda-me'),
           const Spacer(),
           _hint('Options', 'Configurações'),
         ]),
@@ -1174,12 +1419,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         fit: StackFit.expand,
         children: [
           ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+            imageFilter: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7),
             child: Image.file(
               File(g.cover!),
               fit: BoxFit.cover,
               // Amplia um pouco para o desfoque não mostrar bordas.
-              scale: 0.85,
+              scale: 0.96,
               errorBuilder: (_, __, ___) => _gradientBg(),
             ),
           ),
@@ -1188,7 +1433,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0x990D0B16), Color(0xE60D0B16)],
+                colors: [Color(0x590D0B16), Color(0xB30D0B16)],
               ),
             ),
           ),
@@ -1228,6 +1473,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   Widget _wideLayout() => Stack(children: [
         _wideBackground(),
+        if (_consoleMode)
+          const Positioned(top: 10, right: 16, child: _ClockBattery()),
         Column(children: [
         Row(children: [
           Expanded(child: _consoleCircles()),
@@ -1236,12 +1483,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
             child: Padding(
               padding: const EdgeInsets.only(right: 16),
               child: Row(children: [
-                Expanded(
-                  child: TextField(
-                    decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search), isDense: true),
-                    onChanged: (v) { _query = v.trim(); _reload(); },
-                  ),
-                ),
+                Expanded(child: _searchField(dense: true)),
                 IconButton(
                   icon: const Icon(Icons.keyboard),
                   tooltip: 'Buscar com o controle',
@@ -1255,7 +1497,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
           _continueRow(wide: true),
-        Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
+        Expanded(
+            child: _games.isEmpty
+                ? _empty()
+                : appSettings.layout == 'list'
+                    ? _gameList()
+                    : _coverRow()),
         _actionBar(),
         ]),
       ]);
@@ -1263,9 +1510,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   /// Capas grandes lado a lado; a selecionada fica maior e com borda.
   Widget _coverRow() => LayoutBuilder(builder: (context, c) {
         // Reserva espaço para o nome embaixo da capa.
-        final coverH = ((c.maxHeight - 64) * appSettings.coverScale)
-            .clamp(100.0, 460.0)
-            .toDouble();
+        final layoutScale = appSettings.layout == 'compact' ? 0.62 : 1.0;
+        final coverH =
+            ((c.maxHeight - 64) * appSettings.coverScale * layoutScale)
+                .clamp(80.0, 460.0)
+                .toDouble();
         final coverW = coverH * 0.72;
         _coverExtent = coverW + 18;
         return ListView.builder(
@@ -1293,7 +1542,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               if (!has) return;
               if (_selectedId != g.id || _consoleRow) {
                 appSettings.click();
-                setState(() { _selectedId = g.id; _consoleRow = false; });
+                setState(() { _selectedId = g.id; _consoleRow = false; _searchRow = false; });
               }
               _scrollGameTo(index);
             },
@@ -1304,7 +1553,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
               if (selected && !_consoleRow) {
                 _play(g);
               } else {
-                setState(() { _selectedId = g.id; _consoleRow = false; });
+                setState(() { _selectedId = g.id; _consoleRow = false; _searchRow = false; });
                 _focusForGame(g.id).requestFocus();
               }
             },
@@ -1326,7 +1575,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
                 opacity: selected && !_consoleRow ? 1 : 0.65,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(13),
-                  child: _coverArt(g, s, showTitle: false),
+                  child: selected && !_consoleRow && !_searchRow
+                      ? AnimatedBuilder(
+                          animation: _coverZoom,
+                          builder: (_, child) => Transform.scale(
+                            // Zoom suave estilo console na capa em destaque.
+                            scale: 1.0 + _coverZoom.value * 0.07,
+                            child: child,
+                          ),
+                          child: _coverArt(g, s, showTitle: false),
+                        )
+                      : _coverArt(g, s, showTitle: false),
                 ),
               ),
             ),
@@ -1426,8 +1685,11 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
   Widget _grid() => LayoutBuilder(builder: (context, c) {
         // Capas grandes aproveitando a largura real do celular:
         // 2 colunas em pé, mais só se a tela for bem larga.
-        final cols = c.maxWidth >= 900 ? 5 : (c.maxWidth >= 640 ? 4 : (c.maxWidth >= 480 ? 3 : 2));
+        final baseCols = c.maxWidth >= 900 ? 5 : (c.maxWidth >= 640 ? 4 : (c.maxWidth >= 480 ? 3 : 2));
+        final cols = appSettings.layout == 'compact' ? baseCols + 2 : baseCols;
+        _gridCols = cols;
         return GridView.builder(
+          controller: _coverScroll,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols, childAspectRatio: 0.72, crossAxisSpacing: 16, mainAxisSpacing: 16),
@@ -1435,6 +1697,96 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
           itemBuilder: (_, i) => _card(_games[i]),
         );
       });
+
+  /// Layout em lista: linhas com capa pequena, nome e console.
+  Widget _gameList() => ListView.builder(
+        controller: _coverScroll,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        itemExtent: 84,
+        itemCount: _games.length,
+        itemBuilder: (_, i) {
+          final g = _games[i];
+          final sys = systems.firstWhere((x) => x.id == g.system);
+          final selected = g.id == _selectedId && !_consoleRow && !_searchRow;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              focusNode: _focusForGame(g.id),
+              onFocusChange: (has) {
+                if (has && (_selectedId != g.id || _consoleRow || _searchRow)) {
+                  setState(() {
+                    _selectedId = g.id;
+                    _consoleRow = false;
+                    _searchRow = false;
+                  });
+                }
+              },
+              borderRadius: BorderRadius.circular(12),
+              focusColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+              onTap: () {
+                setState(() {
+                  _selectedId = g.id;
+                  _consoleRow = false;
+                  _searchRow = false;
+                });
+                _play(g);
+              },
+              onLongPress: () => _options(g),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: selected
+                      ? const Color(0xFF35E0C2).withValues(alpha: 0.14)
+                      : Colors.white.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: selected
+                          ? const Color(0xFF35E0C2)
+                          : Colors.white12,
+                      width: selected ? 2.5 : 1),
+                ),
+                child: Row(children: [
+                  SizedBox(
+                    width: 54,
+                    height: 76,
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.horizontal(
+                          left: Radius.circular(12)),
+                      child: _coverArt(g, sys, showTitle: false),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(g.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: selected
+                                    ? FontWeight.w800
+                                    : FontWeight.w600)),
+                        Text(
+                            sys.name +
+                                (g.playSeconds > 0
+                                    ? ' • ${g.playTimeLabel}'
+                                    : ''),
+                            style: const TextStyle(color: Colors.white60)),
+                      ],
+                    ),
+                  ),
+                  if (g.favorite)
+                    const Icon(Icons.star, color: Color(0xFFFFD23F)),
+                  const SizedBox(width: 12),
+                ]),
+              ),
+            ),
+          );
+        },
+      );
 
   Widget _placeholder(Game g, GameSystem s) {
     final initials = g.title.split(' ').where((w) => w.isNotEmpty).take(3).map((w) => w[0].toUpperCase()).join();
@@ -1468,13 +1820,48 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   Widget _card(Game g) {
     final s = systems.firstWhere((x) => x.id == g.system);
+    final selected = g.id == _selectedId && !_consoleRow && !_searchRow;
     return InkWell(
+      focusNode: _focusForGame(g.id),
+      onFocusChange: (has) {
+        if (has && (_selectedId != g.id || _consoleRow || _searchRow)) {
+          setState(() {
+            _selectedId = g.id;
+            _consoleRow = false;
+            _searchRow = false;
+          });
+        }
+      },
       borderRadius: BorderRadius.circular(14),
-      onTap: () => _play(g),
+      focusColor: Colors.transparent,
+      hoverColor: Colors.transparent,
+      onTap: () {
+        setState(() {
+          _selectedId = g.id;
+          _consoleRow = false;
+          _searchRow = false;
+        });
+        _play(g);
+      },
       onLongPress: () => _options(g),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: _coverArt(g, s, showTitle: true),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: selected ? const Color(0xFF35E0C2) : Colors.transparent,
+              width: 3),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(11),
+          child: selected
+              ? AnimatedBuilder(
+                  animation: _coverZoom,
+                  builder: (_, child) => Transform.scale(
+                      scale: 1.0 + _coverZoom.value * 0.05, child: child),
+                  child: _coverArt(g, s, showTitle: true),
+                )
+              : _coverArt(g, s, showTitle: true),
+        ),
       ),
     );
   }
@@ -1583,6 +1970,76 @@ class _RetroArchInstallDialogState extends State<_RetroArchInstallDialog> {
             child: const Text('Cancelar download'),
           ),
       ],
+    );
+  }
+}
+
+
+/// Relógio e bateria discretos no canto (modo console).
+class _ClockBattery extends StatefulWidget {
+  const _ClockBattery();
+  @override
+  State<_ClockBattery> createState() => _ClockBatteryState();
+}
+
+class _ClockBatteryState extends State<_ClockBattery> {
+  Timer? _timer;
+  (int, bool)? _battery;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) => _refresh());
+  }
+
+  Future<void> _refresh() async {
+    final b = await DeviceService.battery();
+    if (mounted) setState(() => _battery = b);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    final b = _battery;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0x66000000),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Text('$hh:$mm',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+        if (b != null) ...[
+          const SizedBox(width: 10),
+          Icon(
+            b.$2
+                ? Icons.battery_charging_full
+                : b.$1 > 60
+                    ? Icons.battery_full
+                    : b.$1 > 25
+                        ? Icons.battery_4_bar
+                        : Icons.battery_alert,
+            size: 19,
+            color: b.$1 <= 15 && !b.$2
+                ? const Color(0xFFFF6B6B)
+                : Colors.white70,
+          ),
+          const SizedBox(width: 3),
+          Text('${b.$1}%',
+              style: const TextStyle(fontSize: 14, color: Colors.white70)),
+        ],
+      ]),
     );
   }
 }
