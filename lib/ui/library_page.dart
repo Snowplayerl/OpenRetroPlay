@@ -9,6 +9,7 @@ import '../data/library_db.dart';
 import '../data/systems.dart';
 import '../services/cover_service.dart';
 import '../services/launcher.dart';
+import '../services/rom_folder.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -24,6 +25,7 @@ class _LibraryPageState extends State<LibraryPage> {
   String? _system;
   String _query = '';
   bool _fetching = false;
+  RomFolder? _romFolder;
 
   /// Jogo selecionado no layout estilo console (tela larga).
   /// Toque seleciona; toque no já selecionado joga; toque longo abre opções.
@@ -62,10 +64,11 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    LibraryDb.open().then((d) {
+    LibraryDb.open().then((d) async {
       _db = d;
       _covers = CoverService(d);
-      _reload();
+      await _reload();
+      await _initRomFolder();
       _fetchCovers();
     });
   }
@@ -104,10 +107,133 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _msg(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
 
+  /// Primeira abertura: cria OpenRetroPlay/ROMs com subpasta por
+  /// console (com explicação e permissão). Depois: varre a pasta
+  /// salva para pegar jogos novos. Nunca apaga/move ROMs.
+  Future<void> _initRomFolder() async {
+    final saved = await RomFolder.load();
+    if (saved != null) {
+      _romFolder = saved;
+      await _scanRomFolder(silent: true);
+      return;
+    }
+    if (!mounted) return;
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sua pasta de jogos'),
+        content: const Text(
+          'O OpenRetroPlay vai criar a pasta OpenRetroPlay/ROMs na '
+          'memória do aparelho, com uma subpasta para cada console. '
+          'É só colocar seus jogos lá dentro.\n\n'
+          'Para isso, o Android vai pedir permissão de acesso aos '
+          'arquivos na próxima tela. É só permitir.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'later'),
+            child: const Text('Agora não'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'manual'),
+            child: const Text('Escolher outra pasta'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'create'),
+            child: const Text('Criar a pasta'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'create') {
+      await _createDefaultFolder();
+    } else if (choice == 'manual') {
+      await _pickFolder();
+      if (_romFolder == null) {
+        _romFolder = const RomFolder(RomFolder.defaultPath, setupDone: true);
+        await _romFolder!.save();
+      }
+    } else {
+      // Não fica perguntando toda vez; dá para criar depois pelo
+      // botão de atualizar a biblioteca.
+      _romFolder = const RomFolder(RomFolder.defaultPath, setupDone: true);
+      await _romFolder!.save();
+    }
+  }
+
+  /// Pede a permissão de arquivos e cria a pasta padrão.
+  Future<void> _createDefaultFolder() async {
+    if (Platform.isAndroid) {
+      final status = await Permission.manageExternalStorage.request();
+      if (!status.isGranted) {
+        if (!mounted) return;
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Permissão necessária'),
+            content: const Text(
+              'Sem a permissão de acesso aos arquivos, o app não '
+              'consegue criar a pasta OpenRetroPlay/ROMs nem ler os '
+              'jogos dela.\n\n'
+              'Toque em "Abrir configurações", permita o acesso a '
+              'todos os arquivos para o OpenRetroPlay e volte aqui.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Abrir configurações'),
+              ),
+            ],
+          ),
+        );
+        if (go == true) await openAppSettings();
+        _romFolder = const RomFolder(RomFolder.defaultPath, setupDone: true);
+        await _romFolder!.save();
+        return;
+      }
+    }
+    _romFolder = const RomFolder(RomFolder.defaultPath, setupDone: true);
+    try {
+      await _romFolder!.ensureConsoleFolders();
+      await _romFolder!.save();
+      _msg('Pasta criada: OpenRetroPlay/ROMs (uma subpasta por console).');
+    } catch (e) {
+      _msg('Não consegui criar a pasta: $e');
+      return;
+    }
+    await _scanRomFolder();
+  }
+
+  /// Varre a pasta salva (padrão de scan/downloads).
+  Future<void> _scanRomFolder({bool silent = false}) async {
+    final folder = _romFolder;
+    if (folder == null) return;
+    if (!await Directory(folder.path).exists()) {
+      if (folder.path == RomFolder.defaultPath && !silent) {
+        await _createDefaultFolder();
+      }
+      return;
+    }
+    try {
+      final n = await _db!.scanFolder(folder.path);
+      if (!silent) _msg('$n arquivos de jogos reconhecidos em ${folder.path}.');
+    } catch (e) {
+      if (!silent) _msg('Erro ao ler a pasta: $e');
+    }
+    await _reload();
+  }
+
   Future<void> _pickFolder() async {
     if (Platform.isAndroid) await Permission.manageExternalStorage.request();
     final dir = await FilePicker.platform.getDirectoryPath();
     if (dir == null) return;
+    _romFolder = RomFolder(dir, setupDone: true);
+    await _romFolder!.save();
     try {
       final n = await _db!.scanFolder(dir);
       _msg('$n arquivos de jogos reconhecidos.');
@@ -316,7 +442,21 @@ class _LibraryPageState extends State<LibraryPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('OpenRetroPlay'),
-        actions: [IconButton(icon: const Icon(Icons.folder_open), tooltip: 'Adicionar pasta de ROMs', onPressed: _pickFolder)],
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Atualizar biblioteca',
+            onPressed: () async {
+              await _scanRomFolder();
+              _fetchCovers();
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.folder_open),
+            tooltip: 'Trocar pasta de ROMs',
+            onPressed: _pickFolder,
+          ),
+        ],
       ),
       // Tela larga (horizontal/TV Box): layout estilo console.
       // Em pé: grade atual, sem travar a orientação.
@@ -620,13 +760,34 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Widget _empty() => Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text('Nenhum jogo por aqui.'),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              'Coloque seus jogos em ${_romFolder?.path ?? RomFolder.defaultPath} '
+              '(uma subpasta por console) e toque em atualizar.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70),
+            ),
+          ),
           const SizedBox(height: 12),
-          FilledButton.icon(onPressed: _pickFolder, icon: const Icon(Icons.folder_open), label: const Text('Escolher pasta de ROMs')),
+          FilledButton.icon(
+            onPressed: () async {
+              await _scanRomFolder();
+              _fetchCovers();
+            },
+            icon: const Icon(Icons.refresh),
+            label: const Text('Atualizar biblioteca'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(onPressed: _pickFolder, icon: const Icon(Icons.folder_open), label: const Text('Escolher outra pasta')),
           const SizedBox(height: 8),
           OutlinedButton.icon(onPressed: Launcher.openRetroarchDownload, icon: const Icon(Icons.download), label: const Text('Baixar RetroArch')),
-        ]),
+          ]),
+        ),
       );
 
   Widget _grid() => GridView.builder(
