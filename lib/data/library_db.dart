@@ -12,10 +12,13 @@ class LibraryDb {
     final dir = await databaseFactory.getDatabasesPath();
     final db = await databaseFactory.openDatabase(p.join(dir, 'fliperama.db'),
         options: OpenDatabaseOptions(
-            version: 1,
+            version: 2,
             onCreate: (d, v) async {
               await d.execute('CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT, path TEXT UNIQUE, '
-                  'system TEXT, favorite INTEGER DEFAULT 0, last_played INTEGER)');
+                  'system TEXT, favorite INTEGER DEFAULT 0, last_played INTEGER, cover TEXT)');
+            },
+            onUpgrade: (d, oldV, newV) async {
+              if (oldV < 2) await d.execute('ALTER TABLE games ADD COLUMN cover TEXT');
             }));
     return LibraryDb(db);
   }
@@ -49,6 +52,16 @@ class LibraryDb {
         orderBy: recent ? 'last_played DESC' : 'title COLLATE NOCASE');
     return rows.map(Game.fromMap).toList();
   }
+
+  /// Jogos que ainda não tiveram a capa buscada.
+  Future<List<Game>> pendingCovers() async {
+    final rows = await db.query('games', where: 'cover IS NULL');
+    return rows.map(Game.fromMap).toList();
+  }
+
+  /// Grava o resultado: caminho da imagem, '' (não achou) ou null (tentar de novo depois).
+  Future<void> setCover(int id, String? cover) =>
+      db.update('games', {'cover': cover}, where: 'id=?', whereArgs: [id]);
 
   Future<void> setFavorite(int id, bool v) =>
       db.update('games', {'favorite': v ? 1 : 0}, where: 'id=?', whereArgs: [id]);
