@@ -23,6 +23,10 @@ class _LibraryPageState extends State<LibraryPage> {
   String _query = '';
   bool _fetching = false;
 
+  /// Jogo selecionado no layout estilo console (tela larga).
+  /// Toque seleciona; toque no já selecionado joga; toque longo abre opções.
+  int? _selectedId;
+
   @override
   void initState() {
     super.initState();
@@ -36,7 +40,16 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _reload() async {
     final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec');
-    if (mounted) setState(() => _games = g);
+    if (!mounted) return;
+    setState(() {
+      _games = g;
+      // Mantém a seleção se o jogo continuar na lista; senão, seleciona o primeiro.
+      if (g.isEmpty) {
+        _selectedId = null;
+      } else if (!g.any((x) => x.id == _selectedId)) {
+        _selectedId = g.first.id;
+      }
+    });
   }
 
   Future<void> _fetchCovers() async {
@@ -114,6 +127,17 @@ class _LibraryPageState extends State<LibraryPage> {
         child: ChoiceChip(label: Text(label), selected: on, onSelected: (_) { f(); _reload(); }),
       );
 
+  /// Fileira de consoles/filtros do topo (usada nos dois layouts).
+  Widget _consoleRow() => SizedBox(
+        height: 52,
+        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.all(8), children: [
+          _chip('Todos', _mode == 'all' && _system == null, () { _mode = 'all'; _system = null; }),
+          _chip('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
+          _chip('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
+          for (final s in systems) _chip(s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
+        ]),
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -121,7 +145,16 @@ class _LibraryPageState extends State<LibraryPage> {
         title: const Text('FLIPERAMA LIVRE'),
         actions: [IconButton(icon: const Icon(Icons.folder_open), tooltip: 'Adicionar pasta de ROMs', onPressed: _pickFolder)],
       ),
-      body: Column(children: [
+      // Tela larga (horizontal/TV Box): layout estilo console.
+      // Em pé: grade atual, sem travar a orientação.
+      body: LayoutBuilder(builder: (context, c) {
+        final wide = c.maxWidth > c.maxHeight && c.maxWidth >= 600;
+        return wide ? _wideLayout() : _portraitLayout();
+      }),
+    );
+  }
+
+  Widget _portraitLayout() => Column(children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(
@@ -129,18 +162,96 @@ class _LibraryPageState extends State<LibraryPage> {
             onChanged: (v) { _query = v.trim(); _reload(); },
           ),
         ),
-        SizedBox(
-          height: 52,
-          child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.all(8), children: [
-            _chip('Todos', _mode == 'all' && _system == null, () { _mode = 'all'; _system = null; }),
-            _chip('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
-            _chip('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
-            for (final s in systems) _chip(s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
-          ]),
-        ),
+        _consoleRow(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         Expanded(child: _games.isEmpty ? _empty() : _grid()),
-      ]),
+      ]);
+
+  Widget _wideLayout() => Column(children: [
+        Row(children: [
+          Expanded(child: _consoleRow()),
+          SizedBox(
+            width: 240,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: TextField(
+                decoration: const InputDecoration(hintText: 'Buscar jogos…', prefixIcon: Icon(Icons.search), isDense: true),
+                onChanged: (v) { _query = v.trim(); _reload(); },
+              ),
+            ),
+          ),
+        ]),
+        if (_fetching) const LinearProgressIndicator(minHeight: 2),
+        Expanded(child: _games.isEmpty ? _empty() : _coverRow()),
+      ]);
+
+  /// Capas grandes lado a lado; a selecionada fica maior e com borda.
+  Widget _coverRow() => LayoutBuilder(builder: (context, c) {
+        // Reserva espaço para o nome embaixo da capa.
+        final coverH = (c.maxHeight - 64).clamp(120.0, 420.0).toDouble();
+        final coverW = coverH * 0.72;
+        return ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          itemCount: _games.length,
+          itemBuilder: (_, i) => _wideCard(_games[i], coverW, coverH),
+        );
+      });
+
+  Widget _wideCard(Game g, double w, double h) {
+    final s = systems.firstWhere((x) => x.id == g.system);
+    final selected = g.id == _selectedId;
+    return Padding(
+      padding: const EdgeInsets.only(right: 18),
+      child: SizedBox(
+        width: w,
+        child: Column(children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () {
+              if (selected) {
+                _play(g);
+              } else {
+                setState(() => _selectedId = g.id);
+              }
+            },
+            onLongPress: () => _options(g),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: w,
+              height: h,
+              transform: Matrix4.identity()..scale(selected ? 1.0 : 0.9),
+              transformAlignment: Alignment.center,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: selected ? const Color(0xFF35E0C2) : Colors.transparent,
+                  width: 3,
+                ),
+              ),
+              child: Opacity(
+                opacity: selected ? 1 : 0.65,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(13),
+                  child: _coverArt(g, s, showTitle: false),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            g.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: selected ? 17 : 14,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+              color: selected ? Colors.white : Colors.white60,
+            ),
+          ),
+        ]),
+      ),
     );
   }
 
@@ -173,6 +284,25 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
+  /// Arte da capa (imagem ou placeholder) com nome do console e estrela.
+  Widget _coverArt(Game g, GameSystem s, {required bool showTitle}) => Stack(fit: StackFit.expand, children: [
+        if (g.hasCover)
+          Image.file(File(g.cover!), fit: BoxFit.cover, errorBuilder: (_, __, ___) => _placeholder(g, s))
+        else
+          _placeholder(g, s),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
+                colors: [Color(0x00000000), Color(0xCC000000)], stops: [0.55, 1]),
+          ),
+        ),
+        Positioned(top: 8, left: 8, child: Text(s.name, style: const TextStyle(fontSize: 11, shadows: [Shadow(blurRadius: 4)]))),
+        if (g.favorite) const Positioned(top: 6, right: 8, child: Icon(Icons.star, color: Color(0xFFFFD23F), size: 20)),
+        if (showTitle)
+          Positioned(left: 8, right: 8, bottom: 8,
+              child: Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+      ]);
+
   Widget _card(Game g) {
     final s = systems.firstWhere((x) => x.id == g.system);
     return InkWell(
@@ -181,22 +311,7 @@ class _LibraryPageState extends State<LibraryPage> {
       onLongPress: () => _options(g),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
-        child: Stack(fit: StackFit.expand, children: [
-          if (g.hasCover)
-            Image.file(File(g.cover!), fit: BoxFit.cover, errorBuilder: (_, __, ___) => _placeholder(g, s))
-          else
-            _placeholder(g, s),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter,
-                  colors: [Color(0x00000000), Color(0xCC000000)], stops: [0.55, 1]),
-            ),
-          ),
-          Positioned(top: 8, left: 8, child: Text(s.name, style: const TextStyle(fontSize: 11, shadows: [Shadow(blurRadius: 4)]))),
-          if (g.favorite) const Positioned(top: 6, right: 8, child: Icon(Icons.star, color: Color(0xFFFFD23F), size: 20)),
-          Positioned(left: 8, right: 8, bottom: 8,
-              child: Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
-        ]),
+        child: _coverArt(g, s, showTitle: true),
       ),
     );
   }
