@@ -206,7 +206,101 @@ class _LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  /// Fileira de consoles/filtros do topo (usada nos dois layouts).
+  /// Siglas curtas dos consoles para os círculos do topo.
+  static const _shortNames = <String, String>{
+    'nes': 'NES', 'snes': 'SNES', 'gb': 'GB', 'gbc': 'GBC',
+    'gba': 'GBA', 'nds': 'NDS', 'n64': 'N64', 'md': 'MD',
+    'sms': 'SMS', 'ps1': 'PS1', 'psp': 'PSP', 'arcade': 'ARC',
+  };
+
+  /// Fileira de círculos coloridos por console (layout largo).
+  /// Desenho próprio: círculo na cor do console (systems.dart) com a
+  /// sigla dentro; o selecionado fica maior e com anel. Foco do
+  /// controle e toque funcionam como nos chips (mesmos nós de foco).
+  Widget _consoleCircles() => SizedBox(
+        height: 92,
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          itemCount: _filters.length,
+          itemBuilder: (_, i) => _consoleCircle(i),
+        ),
+      );
+
+  Widget _consoleCircle(int i) {
+    final (label, on, _) = _filters[i];
+    // Índices 0..2 são Todos/Favoritos/Recentes; depois, os consoles.
+    final sys = i >= 3 ? systems[i - 3] : null;
+    final color = sys != null
+        ? Color(sys.color)
+        : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9)][i];
+    final text = sys != null
+        ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
+        : ['TUDO', '★', '◷'][i];
+    final size = on ? 58.0 : 46.0;
+    return Padding(
+      padding: const EdgeInsets.only(right: 14),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        InkWell(
+          focusNode: _focusForChip(i),
+          customBorder: const CircleBorder(),
+          focusColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          onTap: () => _applyFilter(i),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: size,
+            height: size,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.alphaBlend(Colors.white.withValues(alpha: 0.25), color),
+                  color,
+                ],
+              ),
+              border: Border.all(
+                color: on ? const Color(0xFF35E0C2) : Colors.white24,
+                width: on ? 3 : 1,
+              ),
+              boxShadow: on
+                  ? [BoxShadow(color: color.withValues(alpha: 0.65), blurRadius: 14)]
+                  : null,
+            ),
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: text.length > 3 ? 11 : 13,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                shadows: const [Shadow(blurRadius: 3)],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        SizedBox(
+          width: 64,
+          child: Text(
+            label.replaceFirst('★ ', ''),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: on ? FontWeight.w700 : FontWeight.w400,
+              color: on ? Colors.white : Colors.white54,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  /// Fileira de consoles/filtros do topo (layout em pé: chips).
   Widget _consoleRow() => SizedBox(
         height: 52,
         child: ListView.builder(
@@ -418,7 +512,7 @@ class _LibraryPageState extends State<LibraryPage> {
         _wideBackground(),
         Column(children: [
         Row(children: [
-          Expanded(child: _consoleRow()),
+          Expanded(child: _consoleCircles()),
           SizedBox(
             width: 240,
             child: Padding(
