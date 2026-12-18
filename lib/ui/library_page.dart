@@ -14,7 +14,6 @@ import '../services/rom_folder.dart';
 import '../services/app_settings.dart';
 import 'cores_page.dart';
 import 'gamepad_keyboard.dart';
-import 'homebrew_page.dart';
 import 'settings_page.dart';
 
 class LibraryPage extends StatefulWidget {
@@ -188,19 +187,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         ),
       ),
     ).then((_) => _reload());
-  }
-
-  void _openHomebrew() {
-    if (_db == null) return;
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => HomebrewPage(
-          db: _db!,
-          romFolder: _romFolder?.path ?? RomFolder.defaultPath,
-        ),
-      ),
-    ).then((_) { _reload(); _fetchCovers(); });
   }
 
   Future<void> _openGamepadSearch() async {
@@ -877,11 +863,6 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
         title: const Text('OpenRetroPlay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.sports_esports, size: 28),
-            tooltip: 'Jogos homebrew grátis',
-            onPressed: _openHomebrew,
-          ),
-          IconButton(
             icon: const Icon(Icons.settings, size: 28),
             tooltip: 'Configurações',
             onPressed: _openSettings,
@@ -999,7 +980,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver {
 
   bool _onHardwareKey(KeyEvent e) {
     if (!mounted) return false;
-    // Outra tela por cima (configurações, homebrew, diálogo):
+    // Outra tela por cima (configurações, diálogo):
     // não navega na biblioteca escondida atrás dela.
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return false;
