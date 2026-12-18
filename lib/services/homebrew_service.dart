@@ -1,160 +1,376 @@
 import 'dart:io';
-import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../data/homebrew_catalog.dart';
+import '../data/library_db.dart';
 import '../data/systems.dart';
+import '../services/external_catalog_service.dart';
+import '../services/device_service.dart';
+import '../services/diagnostics_service.dart';
+import '../services/homebrew_service.dart';
 
-/// Download de homebrew do catálogo para a pasta de ROMs
-/// (subpasta do console). Confere o SHA-256 quando o catálogo traz
-/// o hash, extrai .zip quando é o caso e nunca sobrescreve um
-/// arquivo que a pessoa já tenha sem avisar (retorna erro claro).
-class HomebrewService {
-  /// Pasta de destino do jogo dentro da pasta de ROMs.
-  static Directory targetDir(String romFolder, HomebrewGame g) {
-    final sys = systemById(g.system);
-    final name = (sys?.name ?? g.system).replaceAll(RegExp(r'[\\/:*?"<>|]'), '-');
-    return Directory(p.join(romFolder, name));
+/// Biblioteca homebrew online: só jogos gratuitos com permissão do
+/// autor, baixados direto da fonte dele para a pasta de ROMs.
+class HomebrewPage extends StatefulWidget {
+  final LibraryDb db;
+  final String romFolder;
+  const HomebrewPage({super.key, required this.db, required this.romFolder});
+
+  @override
+  State<HomebrewPage> createState() => _HomebrewPageState();
+}
+
+class _HomebrewPageState extends State<HomebrewPage> {
+  final _downloaded = <String, bool>{};
+  final _busy = <String, double?>{};
+
+  /// Catálogo externo (catalogo.json + ZIP nos Releases do projeto).
+  ExternalCatalog? _external;
+  String? _externalError;
+  bool _externalLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _loadExternal();
   }
 
-  /// Arquivos já baixados deste jogo (vazio = não baixado).
-  static Future<List<File>> downloadedFiles(String romFolder, HomebrewGame g) async {
-    final dir = targetDir(romFolder, g);
-    if (!await dir.exists()) return [];
-    final marker = File(p.join(dir.path, '.homebrew-${g.id}'));
-    if (!await marker.exists()) return [];
-    final names = (await marker.readAsString()).split('\n').where((x) => x.isNotEmpty);
-    final out = <File>[];
-    for (final n in names) {
-      final f = File(p.join(dir.path, n));
-      if (await f.exists()) out.add(f);
+  Future<void> _refresh() async {
+    for (final g in homebrewCatalog) {
+      _downloaded[g.id] = await HomebrewService.isDownloaded(widget.romFolder, g);
     }
-    return out;
+    final ext = _external;
+    if (ext != null) {
+      for (final g in ext.games) {
+        _downloaded[g.id] =
+            await HomebrewService.isDownloaded(widget.romFolder, g);
+      }
+    }
+    if (mounted) setState(() {});
   }
 
-  static Future<bool> isDownloaded(String romFolder, HomebrewGame g) async =>
-      (await downloadedFiles(romFolder, g)).isNotEmpty;
-
-  /// Baixa e instala na biblioteca. Retorna os arquivos finais.
-  /// Lança String com mensagem clara em caso de erro.
-  static Future<List<File>> download(
-    String romFolder,
-    HomebrewGame g, {
-    required void Function(double? progress) onProgress,
-  }) async {
-    final dir = targetDir(romFolder, g);
-    await dir.create(recursive: true);
-    final part = File(p.join(dir.path, '${g.fileName}.part'));
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  Future<void> _loadExternal() async {
+    setState(() {
+      _externalLoading = true;
+      _externalError = null;
+    });
     try {
-      final req = await client.getUrl(Uri.parse(g.downloadUrl));
-      req.headers.set('User-Agent', 'OpenRetroPlay');
-      final res = await req.close().timeout(const Duration(seconds: 30));
-      if (res.statusCode != 200) {
-        await res.drain();
-        throw 'O site do autor respondeu ${res.statusCode}. Tente de novo mais tarde.';
+      final catalog = await ExternalCatalogService.fetch();
+      if (!mounted) return;
+      setState(() {
+        _external = catalog;
+        _externalLoading = false;
+      });
+      _refresh();
+    } catch (e) {
+      // Sem catálogo publicado/sem internet: avisa na seção, sem
+      // quebrar o resto da tela.
+      if (!mounted) return;
+      setState(() {
+        _external = null;
+        _externalError = '$e';
+        _externalLoading = false;
+      });
+    }
+  }
+
+  void _msg(String m) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
+
+  Future<void> _download(HomebrewGame g) async {
+    // Aviso de espaço antes de baixar arquivo grande.
+    final free = await DeviceService.freeSpace();
+    if (!mounted) return;
+    if (free != null &&
+        g.sizeBytes > 0 &&
+        (free < g.sizeBytes * 2 || free < 200 * 1024 * 1024)) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Pouco espaço livre'),
+          content: Text(
+            '"${g.title}" tem ${formatBytes(g.sizeBytes)} e só há '
+            '${formatBytes(free)} livres no aparelho. Baixar mesmo assim?',
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Baixar mesmo assim')),
+          ],
+        ),
+      );
+      if (go != true) return;
+    }
+    if (!await DeviceService.isOnline()) {
+      _msg('Sem internet: o download precisa de conexão. '
+          'Sua biblioteca local continua funcionando.');
+      return;
+    }
+    setState(() => _busy[g.id] = null);
+    try {
+      final ext = _external;
+      if (ext != null && ext.games.any((x) => x.id == g.id)) {
+        // Jogo do catálogo externo: sai de dentro do ZIP da release.
+        await ExternalCatalogService.downloadGame(widget.romFolder, ext, g,
+            onProgress: (v) {
+          if (mounted) setState(() => _busy[g.id] = v);
+        });
+      } else {
+        await HomebrewService.download(widget.romFolder, g,
+            onProgress: (v) {
+          if (mounted) setState(() => _busy[g.id] = v);
+        });
       }
-      final total = res.contentLength;
-      var received = 0;
-      final sink = part.openWrite();
-      try {
-        await for (final chunk in res) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress(total > 0 ? received / total : null);
+      await widget.db.scanFolder(widget.romFolder);
+      // Apelido de capa do catálogo: grava no jogo baixado para a
+      // busca automática usar o nome oficial, sem renomear nada.
+      if (g.coverName != null && g.coverName!.isNotEmpty) {
+        final all = await widget.db.all();
+        for (final game in all) {
+          if (game.system == g.system &&
+              game.path.split('/').last == g.fileName) {
+            await widget.db.setCoverName(game.id, g.coverName);
+          }
         }
-      } finally {
-        await sink.close();
       }
-    } on SocketException {
-      throw 'Sem internet para baixar o jogo.';
+      _msg('"${g.title}" baixado! Ele já está na biblioteca principal.');
+    } catch (e) {
+      ErrorLog.record('Baixar ${g.title}', e);
+      _msg('$e');
     } finally {
-      client.close();
-    }
-
-    // Confere o hash, quando o catálogo o traz.
-    if (g.sha256 != null) {
-      final digest = await sha256.bind(part.openRead()).first;
-      if (digest.toString().toLowerCase() != g.sha256!.toLowerCase()) {
-        await part.delete();
-        throw 'O arquivo baixado não confere com o original do autor '
-            '(hash diferente). Apaguei o download por segurança.';
-      }
-    }
-
-    final installed = <File>[];
-    if (g.fileName.toLowerCase().endsWith('.zip')) {
-      final bytes = await part.readAsBytes();
-      final archive = ZipDecoder().decodeBytes(bytes);
-      for (final entry in archive) {
-        if (!entry.isFile) continue;
-        final base = p.basename(entry.name);
-        // Só arquivos de jogo reconhecidos entram na biblioteca.
-        if (systemForFile(base) == null) continue;
-        final dest = File(p.join(dir.path, base));
-        if (await dest.exists()) {
-          await part.delete();
-          throw 'Já existe um arquivo chamado "$base" na pasta. '
-              'Não sobrescrevi nada.';
-        }
-        await dest.writeAsBytes(entry.content as List<int>);
-        installed.add(dest);
-      }
-      await part.delete();
-      if (installed.isEmpty) {
-        throw 'O .zip do autor não tinha nenhum arquivo de jogo reconhecido.';
-      }
-    } else {
-      final dest = File(p.join(dir.path, g.fileName));
-      if (await dest.exists()) {
-        await part.delete();
-        throw 'Já existe um arquivo chamado "${g.fileName}" na pasta. '
-            'Não sobrescrevi nada.';
-      }
-      installed.add(await part.rename(dest.path));
-    }
-
-    // Marca o que foi baixado, para poder apagar pelo app depois.
-    final marker = File(p.join(dir.path, '.homebrew-${g.id}'));
-    await marker.writeAsString(installed.map((f) => p.basename(f.path)).join('\n'));
-    return installed;
-  }
-
-  /// Move o download para uma lixeira temporária (desfazer).
-  static Future<List<(String, String)>> trashDownload(
-      String romFolder, HomebrewGame g) async {
-    final moved = <(String, String)>[];
-    final files = await downloadedFiles(romFolder, g);
-    for (final f in files) {
-      try {
-        final trash = File('${f.path}.orp-lixeira');
-        if (await trash.exists()) await trash.delete();
-        await f.rename(trash.path);
-        moved.add((f.path, trash.path));
-      } catch (_) {}
-    }
-    return moved;
-  }
-
-  static Future<void> restoreTrashed(List<(String, String)> moved) async {
-    for (final (original, trash) in moved) {
-      try {
-        await File(trash).rename(original);
-      } catch (_) {}
+      if (mounted) setState(() => _busy.remove(g.id));
+      _refresh();
     }
   }
 
-  /// Apaga os arquivos baixados deste jogo (só os que o app baixou).
-  static Future<void> deleteDownload(String romFolder, HomebrewGame g) async {
-    final files = await downloadedFiles(romFolder, g);
-    for (final f in files) {
-      try {
-        await f.delete();
-      } catch (_) {}
+  Future<void> _delete(HomebrewGame g) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Apagar "${g.title}"?'),
+        content: const Text('O arquivo baixado será apagado da pasta de ROMs. '
+            'Você pode baixar de novo quando quiser.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Apagar')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final moved = await HomebrewService.trashDownload(widget.romFolder, g);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('"${g.title}" apagado.'),
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(
+          label: 'Desfazer',
+          onPressed: () async {
+            await HomebrewService.restoreTrashed(moved);
+            _refresh();
+          },
+        ),
+      ),
+    );
+    // Sem desfazer em 6s, apaga de vez (arquivo + marca).
+    Future.delayed(const Duration(seconds: 7), () async {
+      for (final (_, trash) in moved) {
+        try {
+          await File(trash).delete();
+        } catch (_) {}
+      }
+      await HomebrewService.deleteDownload(widget.romFolder, g);
+    });
+    _refresh();
+  }
+
+  String _sizeLabel(HomebrewGame g) {
+    if (g.sizeBytes <= 0) return '';
+    final kb = g.sizeBytes / 1024;
+    return kb < 1024 ? ' • ${kb.round()} KB' : ' • ${(kb / 1024).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Jogos homebrew grátis')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Catálogo do projeto',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Jogos do catalogo.json publicado nos Releases do '
+            'OpenRetroPlay, baixados do ZIP da release direto para '
+            'a sua biblioteca.',
+            style: TextStyle(height: 1.4, color: Colors.white70),
+          ),
+          const SizedBox(height: 12),
+          ..._externalSection(),
+          const SizedBox(height: 20),
+          const Text(
+            'Homebrew curado',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Jogos feitos por fãs e autores independentes, grátis e '
+            'com permissão de distribuição. O download vem direto '
+            'da fonte do autor, sem cadastro.',
+            style: TextStyle(height: 1.4, color: Colors.white70),
+          ),
+          const SizedBox(height: 16),
+          for (final g in homebrewCatalog) _card(g),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _externalSection() {
+    if (_externalLoading) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Row(children: [
+            SizedBox(
+                width: 20, height: 20, child: CircularProgressIndicator()),
+            SizedBox(width: 12),
+            Expanded(child: Text('Procurando o catalogo.json nos Releases…')),
+          ]),
+        ),
+      ];
     }
-    final marker = File(p.join(targetDir(romFolder, g).path, '.homebrew-${g.id}'));
-    try {
-      await marker.delete();
-    } catch (_) {}
+    final ext = _external;
+    if (ext == null) {
+      return [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_externalError ?? 'Catálogo não encontrado.',
+                      style: const TextStyle(height: 1.4)),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _loadExternal,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Procurar de novo'),
+                  ),
+                ]),
+          ),
+        ),
+      ];
+    }
+    if (ext.games.isEmpty) {
+      return [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'O catalogo.json foi encontrado, mas nenhum jogo dele '
+              'pôde entrar (confira nome, console válido e autor '
+              'de cada jogo).',
+              style: const TextStyle(height: 1.4),
+            ),
+          ),
+        ),
+      ];
+    }
+    return [
+      if (ext.skipped > 0)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            '${ext.skipped} jogo(s) do catalogo.json foram ignorados '
+            'por faltar nome, console válido ou autor.',
+            style: const TextStyle(color: Colors.white60),
+          ),
+        ),
+      for (final g in ext.games) _card(g),
+    ];
+  }
+
+  Widget _card(HomebrewGame g) {
+    final sys = systemById(g.system);
+    final downloaded = _downloaded[g.id] == true;
+    final busy = _busy.containsKey(g.id);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            CircleAvatar(
+              backgroundColor: Color(sys?.color ?? 0xFF555555),
+              child: Text((sys?.name ?? '?').substring(0, 1),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(g.title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                Text('${sys?.name ?? g.system} • por ${g.author}${_sizeLabel(g)}',
+                    style: const TextStyle(color: Colors.white60)),
+              ]),
+            ),
+          ]),
+          if (g.description.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(g.description, style: const TextStyle(height: 1.35)),
+          ],
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            if (g.pageUrl.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => launchUrl(Uri.parse(g.pageUrl),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('Página do autor'),
+              ),
+            if (g.license.isNotEmpty && g.licenseUrl.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => launchUrl(Uri.parse(g.licenseUrl),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.verified, size: 16),
+                label: Text('Licença: ${g.license}'),
+              )
+            else if (g.license.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('Licença: ${g.license}',
+                    style: const TextStyle(color: Colors.white60)),
+              ),
+          ]),
+          const SizedBox(height: 8),
+          if (busy)
+            LinearProgressIndicator(value: _busy[g.id])
+          else if (downloaded)
+            Row(children: [
+              const Icon(Icons.check_circle, color: Color(0xFF35E0C2)),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Na sua biblioteca')),
+              OutlinedButton.icon(
+                onPressed: () => _delete(g),
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Apagar'),
+              ),
+            ])
+          else
+            FilledButton.icon(
+              onPressed: () => _download(g),
+              icon: const Icon(Icons.download),
+              label: const Text('Baixar grátis'),
+            ),
+        ]),
+      ),
+    );
   }
 }
