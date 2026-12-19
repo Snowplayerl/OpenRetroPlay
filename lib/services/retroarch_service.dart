@@ -48,6 +48,40 @@ class RetroArchService {
     return null;
   }
 
+  /// Versão instalada do RetroArch, se der pra ler.
+  static Future<String?> installedVersion() async {
+    final pkg = await installedPackage();
+    if (pkg == null) return null;
+    try {
+      final v = await _channel.invokeMethod<String>(
+          'packageVersion', {'package': pkg});
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Versão estável oficial atual (site do RetroArch).
+  static Future<String> latestStableVersion() async {
+    final url = await officialApkUrl();
+    final m = RegExp(r'/stable/([0-9.]+)/').firstMatch(url);
+    return m?.group(1) ?? _fallbackStableVersion;
+  }
+
+  static bool isOlder(String installed, String latest) {
+    List<int> parse(String v) => v
+        .split(RegExp(r'[^0-9]+'))
+        .where((e) => e.isNotEmpty)
+        .map(int.parse)
+        .toList();
+    final a = parse(installed), b = parse(latest);
+    for (var i = 0; i < b.length; i++) {
+      final x = i < a.length ? a[i] : 0;
+      if (x != b[i]) return x < b[i];
+    }
+    return false;
+  }
+
   /// Abre o RetroArch instalado. Retorna null ou mensagem de erro.
   static Future<String?> open() async {
     final pkg = await installedPackage();

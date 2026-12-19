@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,8 @@ import '../services/save_service.dart';
 import '../services/device_service.dart';
 import '../services/diagnostics_service.dart';
 import '../services/update_service.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
 
 /// Configurações e ferramentas: tema, capas, sons, modo console,
 /// backup, duplicados, saves, estatísticas e atualização.
@@ -230,6 +233,44 @@ class _SettingsPageState extends State<SettingsPage> {
     ]);
   }
 
+  Future<void> _cleanOrphanCovers() async {
+    final base = await databaseFactory.getDatabasesPath();
+    final dir = Directory(p.join(base, 'covers'));
+    if (!await dir.exists()) { _msg('Nenhuma capa guardada ainda.'); return; }
+    final used = _games.map((g) => g.cover).whereType<String>().toSet();
+    var n = 0;
+    await for (final e in dir.list()) {
+      if (e is File && !used.contains(e.path)) {
+        try { await e.delete(); n++; } catch (_) {}
+      }
+    }
+    _msg(n == 0 ? 'Nenhuma capa órfã encontrada.' : '$n capas órfãs apagadas.');
+  }
+
+  Future<void> _checkIntegrity() async {
+    var missing = 0, broken = 0, noCover = 0;
+    for (final g in _games) {
+      if (!await File(g.path).exists()) { missing++; continue; }
+      if (await validateRom(g) != null) broken++;
+      if (!g.hasCover) noCover++;
+    }
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Integridade da biblioteca'),
+        content: Text('${_games.length} jogos conferidos.\n'
+            'Arquivos faltando: $missing\n'
+            'Arquivos com problema: $broken\n'
+            'Sem capa: $noCover\n'
+            'Duplicados possíveis: ${_dupes.length} grupos'),
+        actions: [
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendi')),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -337,7 +378,30 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text(
                   'Tela cheia deitado, estilo console. Liga e desliga aqui nas configurações (botão Options do controle abre esta tela). Liga sozinho numa TV Box.'),
               value: appSettings.consoleMode,
-              onChanged: (v) { appSettings.consoleMode = v; appSettings.save(); },
+              onChanged: (v) async {
+                if (!v) {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Sair do modo console?'),
+                      content: const Text('A tela volta ao normal, sem tela cheia deitado.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ficar')),
+                        FilledButton(autofocus: true, onPressed: () => Navigator.pop(ctx, true), child: const Text('Sair')),
+                      ],
+                    ),
+                  );
+                  if (ok != true) return;
+                }
+                appSettings.consoleMode = v;
+                appSettings.save();
+              },
+            ),
+            SwitchListTile(
+              title: const Text('Trava de tela no modo console'),
+              subtitle: const Text('Mantém a tela acesa enquanto o modo console estiver ligado'),
+              value: appSettings.screenLockConsole,
+              onChanged: (v) { appSettings.screenLockConsole = v; appSettings.save(); },
             ),
             const _Section('Biblioteca'),
             ListTile(
@@ -363,6 +427,51 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('Importar backup'),
               onTap: _importBackup,
             ),
+            ListTile(
+              leading: const Icon(Icons.cleaning_services),
+              title: const Text('Limpar capas órfãs'),
+              subtitle: const Text('Apaga imagens de capa que nenhum jogo usa'),
+              onTap: _cleanOrphanCovers,
+            ),
+            ListTile(
+              leading: const Icon(Icons.fact_check),
+              title: const Text('Verificar integridade da biblioteca'),
+              subtitle: const Text('Arquivos faltando, com problema e sem capa'),
+              onTap: _checkIntegrity,
+            ),
+            ListTile(
+              leading: const Icon(Icons.keyboard),
+              title: const Text('Atalhos de teclado Bluetooth'),
+              subtitle: const Text('Setas navegar • Enter jogar • F favorito • O opções • / busca • H homebrew • C configurações • R aleatório • Esc voltar'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.restart_alt),
+              title: const Text('Restaurar configurações padrão'),
+              subtitle: const Text('Não apaga biblioteca, favoritos nem capas'),
+              onTap: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Restaurar configurações?'),
+                    content: const Text('Tema, sons, layout e acessibilidade voltam ao padrão. Biblioteca, favoritos e capas ficam.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+                      FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restaurar')),
+                    ],
+                  ),
+                );
+                if (ok == true) { appSettings.resetDefaults(); _msg('Configurações restauradas.'); }
+              },
+            ),
+            const _Section('Histórico de instalações'),
+            if (appSettings.installHistory.isEmpty)
+              const Text('Nada instalado pelo app ainda.')
+            else
+              for (final h in appSettings.installHistory.take(20))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(h, style: const TextStyle(color: Colors.white70)),
+                ),
             const _Section('Estatísticas'),
             _stats(),
             const _Section('Jogos duplicados'),

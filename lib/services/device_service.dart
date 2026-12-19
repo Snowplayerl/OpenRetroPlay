@@ -69,6 +69,14 @@ class DeviceService {
     }
   }
 
+  /// Trava de tela: mantém a tela acesa (modo console).
+  static Future<void> setKeepScreenOn(bool on) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setKeepScreenOn', {'enabled': on});
+    } catch (_) {}
+  }
+
   static Future<void> stopAmbient() async {
     if (!Platform.isAndroid) return;
     try {

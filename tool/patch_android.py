@@ -139,7 +139,6 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.view.InputDevice
 import android.view.WindowInsets
-import android.view.InputDevice
 import android.view.WindowInsetsController
 import android.os.BatteryManager
 import android.os.StatFs
@@ -368,6 +367,21 @@ class MainActivity : FlutterActivity() {{
                         "stopAmbient" -> {{
                             stopAmbient()
                             result.success(true)
+                        }}
+                        "setKeepScreenOn" -> {{
+                            val on = call.argument<Boolean>("enabled") ?: false
+                            runOnUiThread {{
+                                if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }}
+                            result.success(true)
+                        }}
+                        "packageVersion" -> {{
+                            val pkg = call.argument<String>("package")!!
+                            val v = try {{
+                                packageManager.getPackageInfo(pkg, 0).versionName
+                            }} catch (e: Exception) {{ null }}
+                            result.success(v)
                         }}
                         "hasGamepad" -> {{
                             var found = false

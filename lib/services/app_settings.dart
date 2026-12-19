@@ -19,6 +19,9 @@ class AppSettings extends ChangeNotifier {
   double textScale = 1.0; // 0.85 .. 1.4
   bool highContrast = false;
   bool welcomeDone = false;
+  bool screenLockConsole = true;
+  Map<String, dynamic>? resumePoint;
+  List<String> installHistory = [];
   Set<String> confirmedCores = {};
 
   static const accents = <(String, int)>[
@@ -54,6 +57,9 @@ class AppSettings extends ChangeNotifier {
       textScale = ((m['textScale'] as num?)?.toDouble() ?? 1.0).clamp(0.85, 1.4);
       highContrast = m['highContrast'] == true;
       welcomeDone = m['welcomeDone'] == true;
+      screenLockConsole = m['screenLockConsole'] != false;
+      resumePoint = (m['resumePoint'] as Map?)?.cast<String, dynamic>();
+      installHistory = ((m['installHistory'] as List?) ?? []).cast<String>();
       confirmedCores = ((m['confirmedCores'] as List?) ?? []).cast<String>().toSet();
     } catch (_) {}
   }
@@ -75,6 +81,9 @@ class AppSettings extends ChangeNotifier {
         'textScale': textScale,
         'highContrast': highContrast,
         'welcomeDone': welcomeDone,
+        'screenLockConsole': screenLockConsole,
+        'resumePoint': resumePoint,
+        'installHistory': installHistory,
         'confirmedCores': confirmedCores.toList(),
       }));
     } catch (_) {}
@@ -92,8 +101,37 @@ class AppSettings extends ChangeNotifier {
         'textScale': textScale,
         'highContrast': highContrast,
         'welcomeDone': welcomeDone,
+        'screenLockConsole': screenLockConsole,
+        'resumePoint': resumePoint,
+        'installHistory': installHistory,
         'confirmedCores': confirmedCores.toList(),
       };
+
+  void logInstall(String what) {
+    final now = DateTime.now();
+    installHistory = [
+      '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year} '
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')} — $what',
+      ...installHistory,
+    ].take(50).toList();
+    save();
+  }
+
+  /// Volta às configurações padrão SEM apagar biblioteca,
+  /// favoritos, capas, coleções nem histórico.
+  void resetDefaults() {
+    dark = true;
+    accent = 0xFFFF3D7F;
+    coverScale = 1.0;
+    sounds = true;
+    sort = 'name';
+    layout = 'large';
+    ambientMusic = true;
+    textScale = 1.0;
+    highContrast = false;
+    screenLockConsole = true;
+    save();
+  }
 
   /// Som curto de navegação (se ligado nas configurações).
   /// Gerado pelo próprio app (DeviceService.playTone): o som de

@@ -42,6 +42,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   List<(int, String)> _collections = [];
   int? _collectionId;
   bool? _gamepadConnected;
+  String? _retroarchOutdated;
   Timer? _gamepadTimer;
 
   /// Recentes para a fileira "Continuar jogando".
@@ -136,7 +137,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       await _reload();
       await _initRomFolder();
       _fetchCovers();
-      _maybeWelcome();
+      await _maybeWelcome();
+      _maybeResume();
     });
   }
 
@@ -180,6 +182,16 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   Future<void> _checkRetroArch() async {
     final pkg = await RetroArchService.installedPackage();
     if (mounted) setState(() => _retroarchInstalled = pkg != null);
+    if (pkg == null) return;
+    final installed = await RetroArchService.installedVersion();
+    if (installed == null) return;
+    final latest = await RetroArchService.latestStableVersion();
+    if (!mounted) return;
+    setState(() => _retroarchOutdated =
+        RetroArchService.isOlder(installed, latest)
+            ? 'RetroArch desatualizado: v$installed instalada, '
+                'v$latest é a estável oficial.'
+            : null);
   }
 
   /// Controle desconectado: avisa e devolve o foco pro toque
@@ -233,6 +245,53 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     );
     appSettings.welcomeDone = true;
     appSettings.save();
+  }
+
+  /// Pop-up ao abrir: continuar de onde parou ou começar do
+  /// início (guardando o ponto). Navegável por controle/toque.
+  Future<void> _maybeResume() async {
+    final r = appSettings.resumePoint;
+    if (!appSettings.welcomeDone || r == null || !mounted) return;
+    final sel = r['selectedId'];
+    if (sel == null && (r['mode'] == null || r['mode'] == 'all') && r['system'] == null) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Continuar de onde parou?'),
+        content: const Text('Você estava navegando na biblioteca. '
+            'Quer voltar ao mesmo console/jogo ou começar do início?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'start'),
+            child: const Text('Guardar e começar do início'),
+          ),
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, 'resume'),
+            child: const Text('Continuar de onde parei'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'resume') {
+      _mode = r['mode'] as String? ?? 'all';
+      _system = r['system'] as String?;
+      _collectionId = r['collectionId'] as int?;
+      _query = r['query'] as String? ?? '';
+      _searchController.text = _query;
+      await _reload();
+      if (sel is int && _games.any((g) => g.id == sel)) {
+        setState(() => _selectedId = sel);
+        _scrollGameTo(_games.indexWhere((g) => g.id == sel));
+        _syncFocus();
+      }
+    } else if (choice == 'start') {
+      // Guarda o ponto (não apaga) e começa do início.
+      _mode = 'all'; _system = null; _collectionId = null; _query = '';
+      _searchController.clear();
+      await _reload();
+    }
   }
 
   /// Renomear na biblioteca, sem renomear o arquivo.
@@ -365,6 +424,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   /// nada travado.
   void _applyImmersive() {
     RetroArchService.setImmersive(_consoleMode);
+    DeviceService.setKeepScreenOn(_consoleMode && appSettings.screenLockConsole);
     SystemChrome.setPreferredOrientations(_consoleMode
         ? const [
             DeviceOrientation.landscapeLeft,
@@ -529,8 +589,8 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
 
   /// Instala o RetroArch direto pelo app: permissão de instalar,
   /// download do APK oficial com progresso e instalador do Android.
-  Future<void> _installRetroArch() async {
-    if (_retroarchInstalled == true) {
+  Future<void> _installRetroArch({bool force = false}) async {
+    if (_retroarchInstalled == true && !force) {
       _msg('O RetroArch já está instalado.');
       return;
     }
@@ -568,6 +628,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       barrierDismissible: false,
       builder: (_) => const _RetroArchInstallDialog(),
     );
+    appSettings.logInstall(force ? 'RetroArch atualizado pelo app' : 'RetroArch instalado pelo app');
     _checkRetroArch();
   }
 
@@ -678,6 +739,28 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     );
   }
 
+  Widget _retroarchOutdatedBanner() {
+    if (_retroarchOutdated == null) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B2A3A),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF4EA8DE)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.system_update, color: Color(0xFF4EA8DE)),
+        const SizedBox(width: 10),
+        Expanded(child: Text(_retroarchOutdated!, style: const TextStyle(fontSize: 14))),
+        FilledButton(
+          onPressed: () => _installRetroArch(force: true),
+          child: const Text('Atualizar'),
+        ),
+      ]),
+    );
+  }
+
   Future<void> _reload() async {
     final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec', noCover: _mode == 'nocover', collectionId: _mode == 'col' ? _collectionId : null);
     _collections = await _db!.collections();
@@ -704,6 +787,12 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         _selectedId = g.first.id;
       }
     });
+    // Guarda o ponto pra retomar onde parou.
+    appSettings.resumePoint = {
+      'mode': _mode, 'system': _system, 'collectionId': _collectionId,
+      'query': _query, 'selectedId': _selectedId,
+    };
+    appSettings.save();
     // Foco inicial visível na tela larga: primeiro jogo já destacado.
     if (_isWide && !_initialFocusDone && _games.isNotEmpty) {
       _initialFocusDone = true;
@@ -1599,6 +1688,22 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       }
       return true;
     }
+    // Atalhos de teclado Bluetooth: F favorito, O opções,
+    // / busca, H homebrew, C configurações, R aleatório.
+    if (k == LogicalKeyboardKey.keyF || k == LogicalKeyboardKey.keyO) {
+      final g = _selectedGame;
+      if (g != null && !_consoleRow) {
+        if (k == LogicalKeyboardKey.keyF) {
+          _db!.setFavorite(g.id, !g.favorite).then((_) => _reload());
+        } else {
+          _options(g);
+        }
+      }
+      return true;
+    }
+    if (k == LogicalKeyboardKey.slash) { _goSearch(); return true; }
+    if (k == LogicalKeyboardKey.keyH) { _openHomebrew(); return true; }
+    if (k == LogicalKeyboardKey.keyC) { _openSettings(); return true; }
     if (k == LogicalKeyboardKey.keyR) {
       _randomGame();
       return true;
@@ -1665,6 +1770,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         _offlineBanner(),
         _permissionBanner(),
         _retroarchBanner(),
+              _retroarchOutdatedBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
           _continueRow(),
@@ -1822,6 +1928,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         _offlineBanner(),
         _permissionBanner(),
         _retroarchBanner(),
+              _retroarchOutdatedBanner(),
         if (_fetching) const LinearProgressIndicator(minHeight: 2),
         if (_mode == 'all' && _system == null && _query.isEmpty && _recents.isNotEmpty)
           _continueRow(wide: true),
