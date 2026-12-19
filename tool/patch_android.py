@@ -137,7 +137,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.view.InputDevice
 import android.view.WindowInsets
+import android.view.InputDevice
 import android.view.WindowInsetsController
 import android.os.BatteryManager
 import android.os.StatFs
@@ -366,6 +368,19 @@ class MainActivity : FlutterActivity() {{
                         "stopAmbient" -> {{
                             stopAmbient()
                             result.success(true)
+                        }}
+                        "hasGamepad" -> {{
+                            var found = false
+                            for (id in InputDevice.getDeviceIds()) {{
+                                val dev = InputDevice.getDevice(id) ?: continue
+                                val src = dev.sources
+                                if ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                                    (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {{
+                                    found = true
+                                    break
+                                }}
+                            }}
+                            result.success(found)
                         }}
                         "playTone" -> {{
                             playTone(call.argument<Boolean>("confirm") ?: false)

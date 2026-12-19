@@ -12,12 +12,13 @@ class LibraryDb {
     final dir = await databaseFactory.getDatabasesPath();
     final db = await databaseFactory.openDatabase(p.join(dir, 'fliperama.db'),
         options: OpenDatabaseOptions(
-            version: 4,
+            version: 5,
             onCreate: (d, v) async {
               await d.execute('CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT, path TEXT UNIQUE, '
                   'system TEXT, favorite INTEGER DEFAULT 0, last_played INTEGER, cover TEXT, '
                   'cover_manual INTEGER DEFAULT 0, play_seconds INTEGER DEFAULT 0, '
-                  'file_size INTEGER DEFAULT 0, cover_name TEXT)');
+                  'file_size INTEGER DEFAULT 0, cover_name TEXT, custom_title TEXT)');
+              await _createCollections(d);
             },
             onUpgrade: (d, oldV, newV) async {
               if (oldV < 2) await d.execute('ALTER TABLE games ADD COLUMN cover TEXT');
@@ -29,9 +30,55 @@ class LibraryDb {
               if (oldV < 4) {
                 await d.execute('ALTER TABLE games ADD COLUMN cover_name TEXT');
               }
+              if (oldV < 5) {
+                // Migração v5: nome personalizado + coleções.
+                // Só ADICIONA coluna/tabelas: favoritos, capas,
+                // tempos e demais dados são preservados.
+                await d.execute('ALTER TABLE games ADD COLUMN custom_title TEXT');
+                await _createCollections(d);
+              }
             }));
     return LibraryDb(db);
   }
+
+  static Future<void> _createCollections(Database d) async {
+    await d.execute('CREATE TABLE IF NOT EXISTS collections('
+        'id INTEGER PRIMARY KEY, name TEXT UNIQUE)');
+    await d.execute('CREATE TABLE IF NOT EXISTS game_collections('
+        'game_id INTEGER, collection_id INTEGER, '
+        'PRIMARY KEY(game_id, collection_id))');
+  }
+
+  /// Renomeia só na biblioteca; o arquivo não muda de nome.
+  Future<void> setCustomTitle(int id, String? name) => db.update(
+      'games',
+      {'custom_title': (name == null || name.trim().isEmpty) ? null : name.trim()},
+      where: 'id=?',
+      whereArgs: [id]);
+
+  Future<List<(int, String)>> collections() async {
+    final rows = await db.query('collections', orderBy: 'name COLLATE NOCASE');
+    return rows.map((r) => (r['id'] as int, r['name'] as String)).toList();
+  }
+
+  Future<int> createCollection(String name) => db.insert(
+      'collections', {'name': name.trim()},
+      conflictAlgorithm: ConflictAlgorithm.ignore);
+
+  Future<Set<int>> collectionIdsOf(int gameId) async {
+    final rows = await db.query('game_collections',
+        where: 'game_id=?', whereArgs: [gameId]);
+    return rows.map((r) => r['collection_id'] as int).toSet();
+  }
+
+  Future<void> setInCollection(int gameId, int collectionId, bool inside) =>
+      inside
+          ? db.insert('game_collections',
+              {'game_id': gameId, 'collection_id': collectionId},
+              conflictAlgorithm: ConflictAlgorithm.ignore)
+          : db.delete('game_collections',
+              where: 'game_id=? AND collection_id=?',
+              whereArgs: [gameId, collectionId]);
 
   /// Varre uma pasta e cadastra ROMs reconhecidas pela extensão. Retorna quantas encontrou.
   Future<int> scanFolder(String dir) async {
@@ -58,11 +105,12 @@ class LibraryDb {
     return n;
   }
 
-  Future<List<Game>> list({String? system, String query = '', bool favs = false, bool recent = false, bool noCover = false}) async {
+  Future<List<Game>> list({String? system, String query = '', bool favs = false, bool recent = false, bool noCover = false, int? collectionId}) async {
     final w = <String>[];
     final a = <Object?>[];
     if (system != null) { w.add('system=?'); a.add(system); }
-    if (query.isNotEmpty) { w.add('title LIKE ?'); a.add('%$query%'); }
+    if (query.isNotEmpty) { w.add('(title LIKE ? OR custom_title LIKE ?)'); a.addAll(['%$query%', '%$query%']); }
+    if (collectionId != null) { w.add('id IN (SELECT game_id FROM game_collections WHERE collection_id=?)'); a.add(collectionId); }
     if (favs) w.add('favorite=1');
     if (recent) w.add('last_played IS NOT NULL');
     if (noCover) w.add("(cover IS NULL OR cover='')");
@@ -137,6 +185,7 @@ class LibraryDb {
           'play_seconds': g.playSeconds,
           'file_size': g.fileSize,
           'cover_name': g.coverName,
+          'custom_title': g.customTitle,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );

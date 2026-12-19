@@ -39,6 +39,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   bool? _retroarchInstalled;
   bool _online = true;
   bool _permissionDenied = false;
+  List<(int, String)> _collections = [];
+  int? _collectionId;
+  bool? _gamepadConnected;
+  Timer? _gamepadTimer;
 
   /// Recentes para a fileira "Continuar jogando".
   List<Game> _recents = [];
@@ -106,6 +110,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     _coverZoom.dispose();
     DeviceService.stopAmbient();
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    _gamepadTimer?.cancel();
     super.dispose();
   }
 
@@ -123,12 +128,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     _checkPermission();
     _detectTv();
     _checkRetroArch();
+    _gamepadTimer = Timer.periodic(
+        const Duration(seconds: 3), (_) => _checkGamepad());
     LibraryDb.open().then((d) async {
       _db = d;
       _covers = CoverService(d);
       await _reload();
       await _initRomFolder();
       _fetchCovers();
+      _maybeWelcome();
     });
   }
 
@@ -172,6 +180,146 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   Future<void> _checkRetroArch() async {
     final pkg = await RetroArchService.installedPackage();
     if (mounted) setState(() => _retroarchInstalled = pkg != null);
+  }
+
+  /// Controle desconectado: avisa e devolve o foco pro toque
+  /// (sai das fileiras de console/busca, sem prender a tela).
+  Future<void> _checkGamepad() async {
+    final now = await DeviceService.hasGamepad();
+    if (!mounted || now == null) return;
+    final was = _gamepadConnected;
+    _gamepadConnected = now;
+    if (was == true && !now) {
+      setState(() { _consoleRow = false; _searchRow = false; });
+      FocusManager.instance.primaryFocus?.unfocus();
+      _msg('Controle desconectado. Toque na tela para continuar; '
+          'ao reconectar, a navegação por controle volta.');
+    }
+  }
+
+  /// Boas-vindas curtas em 3 passos, só na primeira abertura.
+  Future<void> _maybeWelcome() async {
+    if (appSettings.welcomeDone || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bem-vindo ao OpenRetroPlay'),
+        content: const Text(
+          '3 passos rápidos:\n\n'
+          '1. Permissão: permita o acesso aos arquivos para o app '
+          'ler seus jogos.\n'
+          '2. Pasta: coloque os jogos em OpenRetroPlay/ROMs, na '
+          'subpasta de cada console.\n'
+          '3. RetroArch: instale o RetroArch pelo botão do app; '
+          'é ele quem roda os jogos.',
+          style: TextStyle(height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () { Navigator.pop(ctx); _createDefaultFolder(); },
+            child: const Text('Permissão e pasta'),
+          ),
+          TextButton(
+            onPressed: () { Navigator.pop(ctx); _installRetroArch(); },
+            child: const Text('Instalar RetroArch'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Começar'),
+          ),
+        ],
+      ),
+    );
+    appSettings.welcomeDone = true;
+    appSettings.save();
+  }
+
+  /// Renomear na biblioteca, sem renomear o arquivo.
+  Future<void> _renameGame(Game g) async {
+    final ctrl = TextEditingController(text: g.displayTitle);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Renomear na biblioteca'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+              labelText: 'Nome do jogo',
+              helperText: 'Só muda no app; o arquivo continua igual. '
+                  'Apague tudo para voltar ao nome original.'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Salvar')),
+        ],
+      ),
+    );
+    if (name == null || _db == null) return;
+    await _db!.setCustomTitle(g.id, name);
+    _reload();
+  }
+
+  /// Coleções personalizadas do jogo (além de favoritos).
+  Future<void> _editCollections(Game g) async {
+    if (_db == null) return;
+    var cols = await _db!.collections();
+    var inside = await _db!.collectionIdsOf(g.id);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Coleções de ${g.displayTitle}'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (cols.isEmpty)
+                const Text('Nenhuma coleção ainda. Crie a primeira abaixo.'),
+              for (final (id, name) in cols)
+                CheckboxListTile(
+                  title: Text(name),
+                  value: inside.contains(id),
+                  onChanged: (v) async {
+                    await _db!.setInCollection(g.id, id, v == true);
+                    inside = await _db!.collectionIdsOf(g.id);
+                    setLocal(() {});
+                  },
+                ),
+              TextButton.icon(
+                icon: const Icon(Icons.add),
+                label: const Text('Nova coleção'),
+                onPressed: () async {
+                  final ctrl = TextEditingController();
+                  final name = await showDialog<String>(
+                    context: ctx,
+                    builder: (c2) => AlertDialog(
+                      title: const Text('Nova coleção'),
+                      content: TextField(controller: ctrl, autofocus: true,
+                          decoration: const InputDecoration(labelText: 'Nome')),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(c2), child: const Text('Cancelar')),
+                        FilledButton(onPressed: () => Navigator.pop(c2, ctrl.text), child: const Text('Criar')),
+                      ],
+                    ),
+                  );
+                  if (name == null || name.trim().isEmpty) return;
+                  final id = await _db!.createCollection(name);
+                  if (id > 0) await _db!.setInCollection(g.id, id, true);
+                  cols = await _db!.collections();
+                  inside = await _db!.collectionIdsOf(g.id);
+                  setLocal(() {});
+                },
+              ),
+            ]),
+          ),
+          actions: [
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Pronto')),
+          ],
+        ),
+      ),
+    );
+    _reload();
   }
 
   Future<void> _detectTv() async {
@@ -312,7 +460,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
             ),
           ),
           const SizedBox(height: 12),
-          Text(g.title,
+          Text(g.displayTitle,
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
           Text(sys.name, style: const TextStyle(color: Colors.white60)),
@@ -531,12 +679,13 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   }
 
   Future<void> _reload() async {
-    final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec', noCover: _mode == 'nocover');
+    final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec', noCover: _mode == 'nocover', collectionId: _mode == 'col' ? _collectionId : null);
+    _collections = await _db!.collections();
     switch (appSettings.sort) {
       case 'system':
         g.sort((a, b) {
           final c = a.system.compareTo(b.system);
-          return c != 0 ? c : a.title.toLowerCase().compareTo(b.title.toLowerCase());
+          return c != 0 ? c : a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase());
         });
       case 'recent':
         g.sort((a, b) => (b.lastPlayed ?? 0).compareTo(a.lastPlayed ?? 0));
@@ -904,7 +1053,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     );
     if (source == null) return;
     await _covers!.useCoverFrom(target, source);
-    _msg('Capa de "${source.title}" aplicada em "${target.title}".');
+    _msg('Capa de "${source.displayTitle}" aplicada em "${target.displayTitle}".');
     _reload();
   }
 
@@ -926,13 +1075,25 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         child: SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            title: Text(g.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: Text(g.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: const Text('Opções do jogo'),
           ),
           ListTile(
             leading: Icon(g.favorite ? Icons.star_border : Icons.star),
             title: Text(g.favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'),
             onTap: () async { Navigator.pop(ctx); await _db!.setFavorite(g.id, !g.favorite); _reload(); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.drive_file_rename_outline),
+            title: const Text('Renomear na biblioteca'),
+            subtitle: const Text('Não renomeia o arquivo'),
+            onTap: () { Navigator.pop(ctx); _renameGame(g); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.collections_bookmark),
+            title: const Text('Coleções'),
+            subtitle: const Text('Suas listas personalizadas'),
+            onTap: () { Navigator.pop(ctx); _editCollections(g); },
           ),
           ListTile(
             leading: const Icon(Icons.image),
@@ -975,6 +1136,9 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         ('★ Favoritos', _mode == 'fav', () { _mode = 'fav'; _system = null; }),
         ('Recentes', _mode == 'rec', () { _mode = 'rec'; _system = null; }),
         ('Sem capa', _mode == 'nocover', () { _mode = 'nocover'; _system = null; }),
+        for (final (id, name) in _collections)
+          ('▦ $name', _mode == 'col' && _collectionId == id,
+              () { _mode = 'col'; _collectionId = id; _system = null; }),
         for (final s in systems)
           (s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
       ];
@@ -1046,14 +1210,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
 
   Widget _consoleCircle(int i) {
     final (label, on, _) = _filters[i];
-    // Índices 0..3 são Todos/Favoritos/Recentes/Sem capa; depois, os consoles.
-    final sys = i >= 4 ? systems[i - 4] : null;
+    // Índices: 4 filtros + coleções; depois, os consoles.
+    final sysStart = 4 + _collections.length;
+    final sys = i >= sysStart ? systems[i - sysStart] : null;
     final color = sys != null
         ? Color(sys.color)
-        : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9), const Color(0xFF636E72)][i];
+        : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9), const Color(0xFF636E72), const Color(0xFF0984E3)][i < 4 ? i : 4];
     final text = sys != null
         ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
-        : ['TUDO', '★', '◷', '▦'][i];
+        : (i < 4 ? ['TUDO', '★', '◷', '▦'][i] : '▦');
     final focused = _consoleRow && _focusedChip == i;
     final size = focused ? 66.0 : (on ? 60.0 : 50.0);
     return Padding(
@@ -1755,7 +1920,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
           ),
           const SizedBox(height: 8),
           Text(
-            g.title,
+            g.displayTitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
@@ -1924,7 +2089,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(g.title,
+                        Text(g.displayTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1952,7 +2117,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       );
 
   Widget _placeholder(Game g, GameSystem s) {
-    final initials = g.title.split(' ').where((w) => w.isNotEmpty).take(3).map((w) => w[0].toUpperCase()).join();
+    final initials = g.displayTitle.split(' ').where((w) => w.isNotEmpty).take(3).map((w) => w[0].toUpperCase()).join();
     return Container(
       decoration: BoxDecoration(
         gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
@@ -1978,7 +2143,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         if (g.favorite) const Positioned(top: 6, right: 8, child: Icon(Icons.star, color: Color(0xFFFFD23F), size: 20)),
         if (showTitle)
           Positioned(left: 8, right: 8, bottom: 8,
-              child: Text(g.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+              child: Text(g.displayTitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
       ]);
 
   Widget _card(Game g) {

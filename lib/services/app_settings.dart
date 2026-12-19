@@ -18,6 +18,7 @@ class AppSettings extends ChangeNotifier {
   bool ambientMusic = true;
   double textScale = 1.0; // 0.85 .. 1.4
   bool highContrast = false;
+  bool welcomeDone = false;
   Set<String> confirmedCores = {};
 
   static const accents = <(String, int)>[
@@ -52,6 +53,7 @@ class AppSettings extends ChangeNotifier {
       ambientMusic = m['ambientMusic'] != false;
       textScale = ((m['textScale'] as num?)?.toDouble() ?? 1.0).clamp(0.85, 1.4);
       highContrast = m['highContrast'] == true;
+      welcomeDone = m['welcomeDone'] == true;
       confirmedCores = ((m['confirmedCores'] as List?) ?? []).cast<String>().toSet();
     } catch (_) {}
   }
@@ -72,6 +74,7 @@ class AppSettings extends ChangeNotifier {
         'ambientMusic': ambientMusic,
         'textScale': textScale,
         'highContrast': highContrast,
+        'welcomeDone': welcomeDone,
         'confirmedCores': confirmedCores.toList(),
       }));
     } catch (_) {}
@@ -88,6 +91,7 @@ class AppSettings extends ChangeNotifier {
         'ambientMusic': ambientMusic,
         'textScale': textScale,
         'highContrast': highContrast,
+        'welcomeDone': welcomeDone,
         'confirmedCores': confirmedCores.toList(),
       };
 

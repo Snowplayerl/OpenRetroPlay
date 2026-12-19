@@ -59,6 +59,16 @@ class DeviceService {
     } catch (_) {}
   }
 
+  /// Há controle (gamepad/joystick) conectado? null = não deu pra saber.
+  static Future<bool?> hasGamepad() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<bool>('hasGamepad');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> stopAmbient() async {
     if (!Platform.isAndroid) return;
     try {
