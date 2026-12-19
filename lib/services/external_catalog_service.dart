@@ -285,4 +285,47 @@ class ExternalCatalogService {
   ) async {
     final cacheDir = Directory(p.join(Directory.systemTemp.path, 'openretroplay'));
     await cacheDir.create(recursive: true);
-    final key = sha256.convert(utf8.encode(catalog.zipUrl)).toString()
+    final key = sha256.convert(utf8.encode(catalog.zipUrl)).toString().substring(0, 12);
+    final dest = File(p.join(cacheDir.path, '$key-${catalog.zipName}'));
+    if (await dest.exists()) {
+      final fresh = catalog.zipSize > 0
+          ? await dest.length() == catalog.zipSize
+          : DateTime.now().difference(await dest.lastModified()) <
+              const Duration(minutes: 10);
+      if (fresh) {
+        onProgress(1);
+        return dest;
+      }
+    }
+    final part = File('${dest.path}.part');
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final req = await client.getUrl(Uri.parse(catalog.zipUrl));
+      req.headers.set('User-Agent', 'OpenRetroPlay');
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) {
+        await res.drain();
+        throw 'O GitHub respondeu ${res.statusCode} ao baixar '
+            '${catalog.zipName}. Tente de novo mais tarde.';
+      }
+      final total = res.contentLength;
+      var received = 0;
+      final sink = part.openWrite();
+      try {
+        await for (final chunk in res) {
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress(total > 0 ? received / total : null);
+        }
+      } finally {
+        await sink.close();
+      }
+    } on SocketException {
+      throw 'Sem internet para baixar ${catalog.zipName}.';
+    } finally {
+      client.close();
+    }
+    if (await dest.exists()) await dest.delete();
+    return part.rename(dest.path);
+  }
+}
