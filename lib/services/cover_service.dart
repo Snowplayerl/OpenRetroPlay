@@ -3,6 +3,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../data/game.dart';
 import '../data/library_db.dart';
+import '../data/systems.dart';
 
 /// Repositórios de miniaturas do Libretro, um por console
 /// (github.com/libretro-thumbnails). Arcade fica de fora: os nomes são diferentes.
@@ -18,6 +19,20 @@ const _repos = <String, String>{
   'sms': 'Sega_-_Master_System_-_Mark_III',
   'ps1': 'Sony_-_PlayStation',
   'psp': 'Sony_-_PlayStation_Portable',
+  'gg': 'Sega_-_Game_Gear',
+  'segacd': 'Sega_-_Mega-CD_-_Sega_CD',
+  'sega32x': 'Sega_-_32X',
+  'saturn': 'Sega_-_Saturn',
+  'dreamcast': 'Sega_-_Dreamcast',
+  'pce': 'NEC_-_PC_Engine_-_TurboGrafx_16',
+  'atari2600': 'Atari_-_2600',
+  'atari7800': 'Atari_-_7800',
+  'lynx': 'Atari_-_Lynx',
+  'ws': 'Bandai_-_WonderSwan',
+  'ngp': 'SNK_-_Neo_Geo_Pocket',
+  'vb': 'Nintendo_-_Virtual_Boy',
+  'coleco': 'Coleco_-_ColecoVision',
+  'vectrex': 'GCE_-_Vectrex',
 };
 
 /// Resumo da busca, para mostrar na tela.
@@ -47,26 +62,49 @@ class CoverService {
   static String _safe(String n) => n.replaceAll(RegExp(r'[&*/:`<>?\\|"]'), '_');
 
   /// Busca a capa de todos os jogos que ainda não foram tentados.
+  /// Erro temporário de rede (ex.: DNS na primeira abertura) é
+  /// retentado na mesma sessão, com espera crescente, em vez de
+  /// só tentar de novo ao reiniciar o app.
   Future<CoverReport> fetchAll({required void Function() onProgress}) async {
     final report = CoverReport();
     final dir = await _dir();
-    final pending = await lib.pendingCovers();
-    for (final g in pending) {
-      await _fetchOne(g, dir, report);
-      if (report.found > 0 && report.found % 8 == 0) onProgress();
+    var pending = await lib.pendingCovers();
+    report.tried = pending.length;
+    const waits = [Duration.zero, Duration(seconds: 3), Duration(seconds: 8)];
+    for (var attempt = 0; attempt < waits.length && pending.isNotEmpty; attempt++) {
+      if (waits[attempt] > Duration.zero) await Future.delayed(waits[attempt]);
+      final retry = <Game>[];
+      for (final g in pending) {
+        final outcome = await _fetchOne(g, dir, report);
+        if (outcome == 'found') {
+          report.found++;
+          if (report.found % 8 == 0) onProgress();
+        } else if (outcome == 'missing') {
+          report.missing++;
+        } else if (outcome == 'failed') {
+          retry.add(g);
+        }
+      }
+      pending = retry;
+      onProgress();
     }
+    report.failed = pending.length;
+    if (report.failed == 0) report.firstError = null;
     onProgress();
     return report;
   }
 
-  Future<void> _fetchOne(Game g, Directory dir, CoverReport report) async {
-    final repo = _repos[g.system];
+  Future<String> _fetchOne(Game g, Directory dir, CoverReport report) async {
+    final repo = _repos[g.system] ?? _repos[systemForExtension(g.path)?.id];
     if (repo == null) {
       await lib.setCover(g.id, '');
-      return;
+      return 'skip';
     }
-    report.tried++;
-    final name = _safe(p.basenameWithoutExtension(g.path));
+    // Apelido de capa (ROM traduzida etc.) manda na busca; sem
+    // ele, o nome do arquivo, como sempre.
+    final name = _safe((g.coverName != null && g.coverName!.isNotEmpty)
+        ? g.coverName!
+        : p.basenameWithoutExtension(g.path));
     final file = File(p.join(dir.path, '${g.id}.png'));
 
     final urls = <Uri>[
@@ -86,8 +124,7 @@ class CoverService {
         final status = await _download(u, file);
         if (status == 200 && await file.length() > 0) {
           await lib.setCover(g.id, file.path);
-          report.found++;
-          return;
+          return 'found';
         }
         if (status != 404) {
           allMissing = false;
@@ -100,10 +137,11 @@ class CoverService {
     }
     if (allMissing) {
       await lib.setCover(g.id, ''); // não existe no banco: não tenta de novo sozinho
-      report.missing++;
-    } else {
-      report.failed++; // erro de rede: continua pendente e tenta na próxima vez
+      return 'missing';
     }
+    // Erro de rede: continua pendente (cover null) e é retentado
+    // na mesma sessão pelo fetchAll; nunca vira "não encontrada".
+    return 'failed';
   }
 
   Future<int> _download(Uri uri, File dest) async {
@@ -128,6 +166,13 @@ class CoverService {
     final ext = p.extension(sourcePath).isEmpty ? '.png' : p.extension(sourcePath);
     final dest = File(p.join(dir.path, '${g.id}_${DateTime.now().millisecondsSinceEpoch}$ext'));
     await File(sourcePath).copy(dest.path);
-    await lib.setCover(g.id, dest.path);
+    await lib.setCover(g.id, dest.path, manual: true);
+  }
+
+  /// Usa a capa de outro jogo (ex.: capa do Emerald numa hack ROM).
+  /// Copia o arquivo, para um não depender do outro.
+  Future<void> useCoverFrom(Game target, Game source) async {
+    if (!source.hasCover) return;
+    await setManual(target, source.cover!);
   }
 }

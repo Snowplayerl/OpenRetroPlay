@@ -8,6 +8,7 @@ import '../services/external_catalog_service.dart';
 import '../services/device_service.dart';
 import '../services/diagnostics_service.dart';
 import '../services/homebrew_service.dart';
+import '../services/app_settings.dart';
 
 /// Biblioteca homebrew online: só jogos gratuitos com permissão do
 /// autor, baixados direto da fonte dele para a pasta de ROMs.
@@ -23,6 +24,8 @@ class HomebrewPage extends StatefulWidget {
 class _HomebrewPageState extends State<HomebrewPage> {
   final _downloaded = <String, bool>{};
   final _busy = <String, double?>{};
+  final _queue = <HomebrewGame>[];
+  bool _downloading = false;
 
   /// Catálogo externo (catalogo.json + ZIP nos Releases do projeto).
   ExternalCatalog? _external;
@@ -78,7 +81,26 @@ class _HomebrewPageState extends State<HomebrewPage> {
   void _msg(String m) => ScaffoldMessenger.of(context)
       .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
 
+  /// Fila de downloads: um por vez, na ordem clicada.
   Future<void> _download(HomebrewGame g) async {
+    if (_busy.containsKey(g.id) || _queue.any((x) => x.id == g.id)) return;
+    if (_downloading) {
+      _queue.add(g);
+      _msg('"${g.title}" entrou na fila (${_queue.length} aguardando).');
+      return;
+    }
+    _downloading = true;
+    try {
+      await _downloadNow(g);
+      while (_queue.isNotEmpty && mounted) {
+        await _downloadNow(_queue.removeAt(0));
+      }
+    } finally {
+      _downloading = false;
+    }
+  }
+
+  Future<void> _downloadNow(HomebrewGame g) async {
     // Aviso de espaço antes de baixar arquivo grande.
     final free = await DeviceService.freeSpace();
     if (!mounted) return;
@@ -137,6 +159,7 @@ class _HomebrewPageState extends State<HomebrewPage> {
           }
         }
       }
+      appSettings.logInstall('Homebrew baixado: ${g.title}');
       _msg('"${g.title}" baixado! Ele já está na biblioteca principal.');
     } catch (e) {
       ErrorLog.record('Baixar ${g.title}', e);

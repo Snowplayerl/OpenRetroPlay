@@ -14,7 +14,13 @@ class Launcher {
       Directory(p.join(Platform.environment['APPDATA'] ?? '.', 'FliperamaLivre', 'retroarch'));
 
   static Future<String?> launch(Game g) async {
-    final s = systems.firstWhere((x) => x.id == g.system);
+    final s = systemForGame(g.system, g.path);
+    if (s.core.isEmpty) {
+      return 'Não sei qual núcleo usar para este jogo da pasta '
+          '"${s.name}". Coloque ele numa pasta de console conhecido '
+          '(ex.: SNES, Game Boy Advance) ou renomeie a pasta para o '
+          'nome do console.';
+    }
     if (Platform.isAndroid) {
       for (final pkg in ['com.retroarch.aarch64', 'com.retroarch']) {
         try {
