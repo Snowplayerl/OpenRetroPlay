@@ -11,10 +11,15 @@ import 'homebrew_service.dart';
 /// (Snowplayerl/OpenRetroPlay): um arquivo `catalogo.json` e um ZIP
 /// com os arquivos dos jogos, na mesma release.
 ///
+/// O app lê a release MAIS RECENTE (a marcada "Latest") pelos links
+/// públicos de download, sem usar a API do GitHub (que limita
+/// pedidos sem login). Por isso a release mais recente do projeto
+/// precisa ter o catalogo.json e o ZIP.
+///
 /// Formato esperado do catalogo.json:
 /// {
-///   "zip": "jogos.zip",              // nome do ZIP na release (opcional:
-///                                    // sem ele, usa o 1º .zip da release)
+///   "zip": "jogos.zip",              // nome do ZIP na release
+///                                    // (sem ele, usa "jogos.zip")
 ///   "jogos": [
 ///     {
 ///       "nome": "Nome do Jogo",      // obrigatório
@@ -57,59 +62,31 @@ class ExternalCatalog {
 }
 
 class ExternalCatalogService {
-  static const _api =
-      'https://api.github.com/repos/Snowplayerl/OpenRetroPlay/releases?per_page=10';
+  /// Links públicos da release mais recente ("Latest").
+  static const _base =
+      'https://github.com/Snowplayerl/OpenRetroPlay/releases/latest/download/';
 
-  /// Busca a release mais recente que tenha um asset `catalogo.json`
-  /// e um ZIP, baixa o catálogo e devolve os jogos dele.
+  /// Baixa o catalogo.json da release mais recente e devolve os
+  /// jogos dele. O ZIP só é baixado quando a pessoa baixa um jogo.
   /// Lança String com mensagem clara (sem catálogo, sem internet...).
   static Future<ExternalCatalog> fetch() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
-      final releases = await _getJson(client, _api);
-      if (releases is! List) {
-        throw 'Resposta inesperada do GitHub ao procurar o catálogo.';
-      }
-      for (final r in releases) {
-        if (r is! Map) continue;
-        final assets = (r['assets'] as List? ?? []).whereType<Map>().toList();
-        Map? catalogAsset;
-        final zips = <Map>[];
-        for (final a in assets) {
-          final name = (a['name'] as String? ?? '').toLowerCase();
-          if (name == 'catalogo.json') catalogAsset = a;
-          if (name.endsWith('.zip')) zips.add(a);
-        }
-        if (catalogAsset == null) continue;
-        final catalogUrl = catalogAsset['browser_download_url'] as String?;
-        if (catalogUrl == null) continue;
-        final text = await _getText(client, catalogUrl);
-        // O campo "zip" do catálogo escolhe o ZIP pelo nome; sem
-        // ele, vale o primeiro .zip da mesma release.
-        final wanted = _wantedZipName(text)?.toLowerCase();
-        Map? zipAsset;
-        for (final z in zips) {
-          if (wanted == null ||
-              (z['name'] as String? ?? '').toLowerCase() == wanted) {
-            zipAsset = z;
-            break;
-          }
-        }
-        if (zipAsset == null) {
-          throw 'Achei o catalogo.json na release, mas não o ZIP '
-              '${wanted ?? 'dos jogos'} junto dele. Publique os dois '
-              'na mesma release.';
-        }
-        return parseCatalog(
-          text,
-          zipUrl: zipAsset['browser_download_url'] as String? ?? '',
-          zipName: zipAsset['name'] as String? ?? 'jogos.zip',
-          zipSize: (zipAsset['size'] as num?)?.toInt() ?? 0,
-        );
-      }
-      throw 'Ainda não há catalogo.json publicado nos Releases do '
-          'projeto. Quando ele for publicado (junto do ZIP dos '
-          'jogos), os jogos aparecem aqui.';
+      final text = await _getText(
+        client,
+        '${_base}catalogo.json',
+        on404: 'Ainda não há catalogo.json na release mais recente do '
+            'projeto. Publique uma release com o catalogo.json e o ZIP '
+            'dos jogos (e deixe-a como "Latest") para os jogos '
+            'aparecerem aqui.',
+      );
+      final zipName = _wantedZipName(text) ?? 'jogos.zip';
+      return parseCatalog(
+        text,
+        zipUrl: '$_base$zipName',
+        zipName: zipName,
+        zipSize: 0,
+      );
     } on SocketException {
       throw 'Sem internet para ler o catálogo dos Releases.';
     } finally {
@@ -117,22 +94,15 @@ class ExternalCatalogService {
     }
   }
 
-  static Future<dynamic> _getJson(HttpClient client, String url) async {
-    final text = await _getText(client, url);
-    try {
-      return jsonDecode(text);
-    } catch (_) {
-      throw 'O GitHub respondeu algo que não consegui ler. Tente de novo.';
-    }
-  }
-
-  static Future<String> _getText(HttpClient client, String url) async {
+  static Future<String> _getText(HttpClient client, String url,
+      {String? on404}) async {
     final req = await client.getUrl(Uri.parse(url));
     req.headers.set('Accept', 'application/vnd.github+json');
     req.headers.set('User-Agent', 'OpenRetroPlay');
     final res = await req.close().timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       await res.drain();
+      if (res.statusCode == 404 && on404 != null) throw on404;
       throw 'O GitHub respondeu ${res.statusCode} ao ler o catálogo. '
           'Tente de novo mais tarde.';
     }
@@ -306,50 +276,13 @@ class ExternalCatalogService {
     return byBase;
   }
 
-  /// ZIP da release em cache local: se já baixou e o tamanho bate
-  /// com o da release, reaproveita em vez de baixar de novo.
+  /// ZIP da release em cache local. Se o tamanho é conhecido, só
+  /// reaproveita quando bate; se não é (links "latest"), reaproveita
+  /// por no máximo 10 minutos, para não usar um ZIP desatualizado.
   static Future<File> _downloadZip(
     ExternalCatalog catalog,
     void Function(double? progress) onProgress,
   ) async {
     final cacheDir = Directory(p.join(Directory.systemTemp.path, 'openretroplay'));
     await cacheDir.create(recursive: true);
-    final key = sha256.convert(utf8.encode(catalog.zipUrl)).toString().substring(0, 12);
-    final dest = File(p.join(cacheDir.path, '$key-${catalog.zipName}'));
-    if (await dest.exists() &&
-        (catalog.zipSize <= 0 || await dest.length() == catalog.zipSize)) {
-      onProgress(1);
-      return dest;
-    }
-    final part = File('${dest.path}.part');
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-    try {
-      final req = await client.getUrl(Uri.parse(catalog.zipUrl));
-      req.headers.set('User-Agent', 'OpenRetroPlay');
-      final res = await req.close().timeout(const Duration(seconds: 30));
-      if (res.statusCode != 200) {
-        await res.drain();
-        throw 'O GitHub respondeu ${res.statusCode} ao baixar '
-            '${catalog.zipName}. Tente de novo mais tarde.';
-      }
-      final total = res.contentLength;
-      var received = 0;
-      final sink = part.openWrite();
-      try {
-        await for (final chunk in res) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress(total > 0 ? received / total : null);
-        }
-      } finally {
-        await sink.close();
-      }
-    } on SocketException {
-      throw 'Sem internet para baixar ${catalog.zipName}.';
-    } finally {
-      client.close();
-    }
-    if (await dest.exists()) await dest.delete();
-    return part.rename(dest.path);
-  }
-}
+    final key = sha256.convert(utf8.encode(catalog.zipUrl)).toString()
