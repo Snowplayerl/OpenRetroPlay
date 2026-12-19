@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
+import 'device_service.dart';
 
 /// Preferências do app (tema, cor, tamanho das capas, sons, modo console).
 /// Guardadas num JSON simples na pasta interna do app.
@@ -92,12 +92,15 @@ class AppSettings extends ChangeNotifier {
       };
 
   /// Som curto de navegação (se ligado nas configurações).
+  /// Gerado pelo próprio app (DeviceService.playTone): o som de
+  /// clique do sistema fica mudo no Android quando os sons de
+  /// toque do aparelho estão desligados.
   void click() {
-    if (sounds) SystemSound.play(SystemSoundType.click);
+    if (sounds) DeviceService.playTone();
   }
 
   void confirm() {
-    if (sounds) SystemSound.play(SystemSoundType.alert);
+    if (sounds) DeviceService.playTone(confirm: true);
   }
 }
 

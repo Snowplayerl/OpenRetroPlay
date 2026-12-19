@@ -226,6 +226,50 @@ class MainActivity : FlutterActivity() {{
         ambientRunning = false
     }}
 
+    // Som curto de navegacao/toque gerado pelo app (sintese, sem
+    // arquivo). Sai pelo canal de midia, igual ao ambiente, entao
+    // nao depende dos sons de toque do sistema.
+    private fun playTone(confirm: Boolean) {{
+        Thread {{
+            try {{
+                val rate = 22050
+                val millis = if (confirm) 140 else 70
+                val total = rate * millis / 1000
+                val buffer = ShortArray(total)
+                val freq = if (confirm) 880.0 else 660.0
+                for (i in 0 until total) {{
+                    val t = i.toDouble() / rate
+                    val env = 1.0 - i.toDouble() / total
+                    val v = sin(2 * PI * freq * t) * env * 0.35
+                    buffer[i] = (v * Short.MAX_VALUE).toInt().toShort()
+                }}
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(buffer.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(buffer, 0, buffer.size)
+                track.play()
+                Thread.sleep((millis + 80).toLong())
+                try {{ track.stop() }} catch (e: Exception) {{}}
+                track.release()
+            }} catch (e: Exception) {{
+            }}
+        }}.apply {{ isDaemon = true }}.start()
+    }}
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "openretroplay/native")
@@ -321,6 +365,10 @@ class MainActivity : FlutterActivity() {{
                         }}
                         "stopAmbient" -> {{
                             stopAmbient()
+                            result.success(true)
+                        }}
+                        "playTone" -> {{
+                            playTone(call.argument<Boolean>("confirm") ?: false)
                             result.success(true)
                         }}
                         else -> result.notImplemented()

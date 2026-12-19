@@ -47,6 +47,18 @@ class DeviceService {
     } catch (_) {}
   }
 
+  /// Som curto de navegação/toque gerado pelo próprio app.
+  /// Não usa o som de clique do sistema: no Android ele depende
+  /// da configuração "sons de toque" do aparelho e costuma ficar
+  /// mudo. Aqui o tom sai pelo mesmo canal de mídia do som
+  /// ambiente, que já funciona.
+  static Future<void> playTone({bool confirm = false}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('playTone', {'confirm': confirm});
+    } catch (_) {}
+  }
+
   static Future<void> stopAmbient() async {
     if (!Platform.isAndroid) return;
     try {
