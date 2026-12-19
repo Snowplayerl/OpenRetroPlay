@@ -3,6 +3,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../data/game.dart';
 import '../data/library_db.dart';
+import '../data/systems.dart';
 
 /// Repositórios de miniaturas do Libretro, um por console
 /// (github.com/libretro-thumbnails). Arcade fica de fora: os nomes são diferentes.
@@ -94,7 +95,7 @@ class CoverService {
   }
 
   Future<String> _fetchOne(Game g, Directory dir, CoverReport report) async {
-    final repo = _repos[g.system];
+    final repo = _repos[g.system] ?? _repos[systemForExtension(g.path)?.id];
     if (repo == null) {
       await lib.setCover(g.id, '');
       return 'skip';

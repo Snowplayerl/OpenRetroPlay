@@ -80,13 +80,22 @@ class LibraryDb {
               where: 'game_id=? AND collection_id=?',
               whereArgs: [gameId, collectionId]);
 
-  /// Varre uma pasta e cadastra ROMs reconhecidas pela extensão. Retorna quantas encontrou.
+  /// Varre a pasta principal de ROMs e cadastra os jogos.
+  ///
+  /// Cada subpasta vira um console: pasta de console conhecido
+  /// (ex.: "SNES", "Super Nintendo") mapeia pro console certo;
+  /// qualquer outra pasta vira um console próprio com o nome
+  /// dela, e os jogos dentro dela entram na biblioteca. Arquivo
+  /// solto na raiz é reconhecido pela extensão, como antes.
+  /// Não apaga nem move nada; jogo já cadastrado só tem o
+  /// console/tamanho atualizados (sem duplicar).
   Future<int> scanFolder(String dir) async {
     var n = 0;
     final batch = db.batch();
     await for (final e in Directory(dir).list(recursive: true, followLinks: false)) {
       if (e is! File) continue;
-      final s = systemForFile(e.path);
+      if (!isLikelyGameFile(e.path)) continue;
+      final s = systemForFile(e.path, root: dir);
       if (s == null) continue;
       var size = 0;
       try {
@@ -96,13 +105,27 @@ class LibraryDb {
           'games',
           {'title': cleanTitle(e.path), 'path': e.path, 'system': s.id, 'file_size': size},
           conflictAlgorithm: ConflictAlgorithm.ignore);
-      // Atualiza o tamanho de quem já existia sem tamanho (duplicados).
-      batch.update('games', {'file_size': size},
-          where: 'path=? AND (file_size IS NULL OR file_size=0)', whereArgs: [e.path]);
+      // Já existia: atualiza console (ex.: jogo que estava pela
+      // extensão e agora está numa pasta própria) e tamanho.
+      batch.update('games', {'system': s.id, 'file_size': size},
+          where: 'path=?', whereArgs: [e.path]);
       n++;
     }
     await batch.commit(noResult: true);
     return n;
+  }
+
+  /// Consoles criados a partir de pastas quaisquer que têm jogos
+  /// na biblioteca, em ordem alfabética.
+  Future<List<GameSystem>> folderSystems() async {
+    final rows = await db.rawQuery(
+        "SELECT DISTINCT system FROM games WHERE system LIKE 'folder:%'");
+    final list = rows
+        .map((r) => r['system'] as String)
+        .map((id) => systemForGame(id, ''))
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return list;
   }
 
   Future<List<Game>> list({String? system, String query = '', bool favs = false, bool recent = false, bool noCover = false, int? collectionId}) async {

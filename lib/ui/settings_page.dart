@@ -223,10 +223,10 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Row(children: [
             CircleAvatar(
               radius: 10,
-              backgroundColor: Color(systemById(e.key)?.color ?? 0xFF555555),
+              backgroundColor: Color(systemForGame(e.key, '').color),
             ),
             const SizedBox(width: 8),
-            Expanded(child: Text(systemById(e.key)?.name ?? e.key)),
+            Expanded(child: Text(displaySystemName(e.key))),
             Text('${e.value}'),
           ]),
         ),

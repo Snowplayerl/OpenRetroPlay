@@ -65,7 +65,7 @@ Future<String?> validateRom(Game g) async {
   }
   if (size < 1024) {
     return 'O arquivo é pequeno demais (${formatBytes(size)}) para ser '
-        'um jogo de ${systemById(g.system)?.name ?? g.system}. '
+        'um jogo de ${displaySystemName(g.system)}. '
         'Provavelmente está incompleto ou é outro arquivo com a '
         'extensão trocada.';
   }
@@ -122,7 +122,7 @@ Future<String?> validateRom(Game g) async {
         'ele $problem.\n\nArquivo: ${p.basename(g.path)} '
         '(${formatBytes(size)})\n\n'
         'Baixe o jogo de novo ou confira se ele é mesmo de '
-        '${systemById(g.system)?.name ?? g.system}.';
+        '${displaySystemName(g.system)}.';
   }
   return null;
 }

@@ -40,6 +40,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   bool _online = true;
   bool _permissionDenied = false;
   List<(int, String)> _collections = [];
+  List<GameSystem> _folderSystems = [];
   int? _collectionId;
   bool? _gamepadConnected;
   String? _retroarchOutdated;
@@ -505,7 +506,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     });
     if (index >= 0) _scrollGameTo(index);
     _syncFocus();
-    final sys = systems.firstWhere((x) => x.id == g.system);
+    final sys = systemForGame(g.system, g.path);
     final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -764,6 +765,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   Future<void> _reload() async {
     final g = await _db!.list(system: _system, query: _query, favs: _mode == 'fav', recent: _mode == 'rec', noCover: _mode == 'nocover', collectionId: _mode == 'col' ? _collectionId : null);
     _collections = await _db!.collections();
+    _folderSystems = await _db!.folderSystems();
     switch (appSettings.sort) {
       case 'system':
         g.sort((a, b) {
@@ -977,8 +979,32 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     // núcleo está instalado dentro do RetroArch (pasta privada).
     // Então, na primeira vez de cada console, avisa o nome exato
     // do núcleo pra baixar e guarda a confirmação.
-    final sys = systemById(g.system);
-    if (sys != null && !appSettings.confirmedCores.contains(sys.id)) {
+    final sys = systemForGame(g.system, g.path);
+    if (sys.core.isEmpty) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Não sei como rodar este jogo'),
+          content: Text(
+            'Este jogo está na pasta "${sys.name}" e a extensão do '
+            'arquivo não diz de qual console ele é, então não sei '
+            'qual núcleo do RetroArch usar.\n\n'
+            'Para jogar, coloque o arquivo numa pasta de console '
+            'conhecido (ex.: SNES, Game Boy Advance) ou renomeie '
+            'a pasta para o nome do console e atualize a biblioteca.',
+            style: const TextStyle(height: 1.4),
+          ),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Entendi')),
+          ],
+        ),
+      );
+      return;
+    }
+    if (!appSettings.confirmedCores.contains(sys.id)) {
       if (!mounted) return;
       final go = await showDialog<String>(
         context: context,
@@ -1124,7 +1150,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
             itemCount: withCover.length,
             itemBuilder: (_, i) {
               final g = withCover[i];
-              final sys = systems.firstWhere((x) => x.id == g.system);
+              final sys = systemForGame(g.system, g.path);
               return InkWell(
                 onTap: () => Navigator.pop(ctx, g),
                 child: ClipRRect(
@@ -1230,6 +1256,10 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
               () { _mode = 'col'; _collectionId = id; _system = null; }),
         for (final s in systems)
           (s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
+        // Pastas quaisquer dentro da pasta principal viram
+        // consoles próprios, com o nome da pasta.
+        for (final s in _folderSystems)
+          (s.name, _system == s.id, () { _mode = 'all'; _system = s.id; }),
       ];
 
   Future<void> _applyFilter(int i) async {
@@ -1282,6 +1312,17 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     'vb': 'VB', 'coleco': 'COL', 'vectrex': 'VEC',
   };
 
+  /// Sigla de console de pasta: iniciais das palavras, até 4 letras.
+  static String _folderShortName(String name) {
+    final words = name.split(RegExp(r'[^A-Za-z0-9]+')).where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) return '?';
+    if (words.length == 1) {
+      final w = words.first.toUpperCase();
+      return w.length <= 4 ? w : w.substring(0, 4);
+    }
+    return words.take(4).map((w) => w[0].toUpperCase()).join();
+  }
+
   /// Fileira de círculos coloridos por console (layout largo).
   /// Desenho próprio: círculo na cor do console (systems.dart) com a
   /// sigla dentro; o selecionado fica maior e com anel. Foco do
@@ -1301,12 +1342,15 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
     final (label, on, _) = _filters[i];
     // Índices: 4 filtros + coleções; depois, os consoles.
     final sysStart = 4 + _collections.length;
-    final sys = i >= sysStart ? systems[i - sysStart] : null;
+    final allSystems = [...systems, ..._folderSystems];
+    final sys = i >= sysStart && i - sysStart < allSystems.length
+        ? allSystems[i - sysStart]
+        : null;
     final color = sys != null
         ? Color(sys.color)
         : [const Color(0xFF6C5CE7), const Color(0xFFF5A623), const Color(0xFF00B8A9), const Color(0xFF636E72), const Color(0xFF0984E3)][i < 4 ? i : 4];
     final text = sys != null
-        ? (_shortNames[sys.id] ?? sys.id.toUpperCase())
+        ? (_shortNames[sys.id] ?? _folderShortName(sys.name))
         : (i < 4 ? ['TUDO', '★', '◷', '▦'][i] : '▦');
     final focused = _consoleRow && _focusedChip == i;
     final size = focused ? 66.0 : (on ? 60.0 : 50.0);
@@ -1786,7 +1830,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
   Color get _bgColor {
     for (final g in _games) {
       if (g.id == _selectedId) {
-        final sys = systems.firstWhere((x) => x.id == g.system);
+        final sys = systemForGame(g.system, g.path);
         return Color(sys.color);
       }
     }
@@ -1962,7 +2006,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       });
 
   Widget _wideCard(Game g, int index, double w, double h) {
-    final s = systems.firstWhere((x) => x.id == g.system);
+    final s = systemForGame(g.system, g.path);
     final selected = g.id == _selectedId;
     return Padding(
       padding: const EdgeInsets.only(right: 18),
@@ -2060,7 +2104,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
           itemCount: _recents.length,
           itemBuilder: (_, i) {
             final g = _recents[i];
-            final sys = systems.firstWhere((x) => x.id == g.system);
+            final sys = systemForGame(g.system, g.path);
             return Padding(
               padding: const EdgeInsets.only(right: 12),
               child: SizedBox(
@@ -2141,7 +2185,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
         itemCount: _games.length,
         itemBuilder: (_, i) {
           final g = _games[i];
-          final sys = systems.firstWhere((x) => x.id == g.system);
+          final sys = systemForGame(g.system, g.path);
           final selected = g.id == _selectedId && !_consoleRow && !_searchRow;
           return Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -2254,7 +2298,7 @@ class _LibraryPageState extends State<LibraryPage> with WidgetsBindingObserver, 
       ]);
 
   Widget _card(Game g) {
-    final s = systems.firstWhere((x) => x.id == g.system);
+    final s = systemForGame(g.system, g.path);
     final selected = g.id == _selectedId && !_consoleRow && !_searchRow;
     return InkWell(
       focusNode: _focusForGame(g.id),
